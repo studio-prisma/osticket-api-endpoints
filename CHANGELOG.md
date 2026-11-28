@@ -7,14 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Basis: Original [markus-michalski/osticket-api-endpoints v2.4.0](https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v2.4.0) (abgeglichen 2026-11-28).
-
 ### Added
 - Nothing yet
 
 ### Changed
-- History linked with the original up to v2.4.0. All of its changes were already part of this fork (email filter in tickets-search, our fixes #8, #9, #10, #13, README credits, CONTRIBUTING.md); no code change from the sync.
-- CI: all GitHub actions pinned to commit SHAs instead of tags (security workflow v1.2.0).
+- Nothing yet
 
 ### Deprecated
 - Nothing yet
@@ -23,10 +20,22 @@ Basis: Original [markus-michalski/osticket-api-endpoints v2.4.0](https://github.
 - Nothing yet
 
 ### Fixed
-- Plugin settings: the endpoint overview showed broken HTML fragments after the Knowledge Base entry since 2.8.0 (`/kb/<slug>` was mangled). Text only, no behaviour change.
+- Nothing yet
 
 ### Security
 - Nothing yet
+
+## [2.10.0] - 2026-11-28
+
+Basis: Original [markus-michalski/osticket-api-endpoints v2.4.0](https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v2.4.0) (abgeglichen 2026-11-28).
+
+### Changed
+- History linked with the original up to v2.4.0. All of its changes were already part of this fork (email filter in tickets-search, our fixes #8, #9, #10, #13, README credits, CONTRIBUTING.md); no code change from the sync.
+- CI: all GitHub actions pinned to commit SHAs instead of tags (security workflow v1.2.0).
+
+### Fixed
+- Plugin settings: the endpoint overview showed broken HTML fragments after the Knowledge Base entry since 2.8.0 (`/kb/<slug>` was mangled). Text only, no behaviour change.
+
 
 ## [2.9.0] - 2026-11-08
 
@@ -316,7 +325,8 @@ Release of the studio-prisma fork on top of upstream [v2.4.0](https://github.com
 [2.3.2]: https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v2.3.2
 [2.3.3]: https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v2.3.3
 [2.3.4]: https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v2.3.4
-[Unreleased]: https://github.com/studio-prisma/osticket-api-endpoints/compare/v2.9.0...HEAD
+[Unreleased]: https://github.com/studio-prisma/osticket-api-endpoints/compare/v2.10.0...HEAD
+[2.10.0]: https://github.com/studio-prisma/osticket-api-endpoints/compare/v2.9.0...v2.10.0
 [2.9.0]: https://github.com/studio-prisma/osticket-api-endpoints/compare/v2.8.0...v2.9.0
 [2.4.0]: https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v2.4.0
 [2.4.1]: https://github.com/studio-prisma/osticket-api-endpoints/releases/tag/v2.4.1
