@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing yet
 
 ### Changed
-- Nothing yet
+- CI: all GitHub actions pinned to commit SHAs instead of tags (security workflow v1.2.0).
 
 ### Deprecated
 - Nothing yet
