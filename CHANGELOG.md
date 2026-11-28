@@ -7,10 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Basis: Original [markus-michalski/osticket-api-endpoints v2.4.0](https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v2.4.0) (abgeglichen 2026-11-28).
+
 ### Added
 - Nothing yet
 
 ### Changed
+- History linked with the original up to v2.4.0. All of its changes were already part of this fork (email filter in tickets-search, our fixes #8, #9, #10, #13, README credits, CONTRIBUTING.md); no code change from the sync.
 - CI: all GitHub actions pinned to commit SHAs instead of tags (security workflow v1.2.0).
 
 ### Deprecated
@@ -20,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing yet
 
 ### Fixed
-- Nothing yet
+- Plugin settings: the endpoint overview showed broken HTML fragments after the Knowledge Base entry since 2.8.0 (`/kb/<slug>` was mangled). Text only, no behaviour change.
 
 ### Security
 - Nothing yet
