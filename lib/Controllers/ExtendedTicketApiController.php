@@ -13,9 +13,12 @@ if (!class_exists('TicketApiController')) {
 require_once __DIR__ . '/../Services/TicketValidatorService.php';
 require_once __DIR__ . '/../Services/PermissionChecker.php';
 require_once __DIR__ . '/../Services/TicketService.php';
+require_once __DIR__ . '/../Services/ThreadBody.php';
 require_once __DIR__ . '/../Enums/Permission.php';
+require_once __DIR__ . '/../Enums/MessageFormat.php';
 require_once __DIR__ . '/../Exceptions.php';
 
+use ApiEndpoints\Enums\MessageFormat;
 use ApiEndpoints\Enums\Permission;
 use ApiEndpoints\Exceptions\ApiException;
 use ApiEndpoints\Exceptions\ForbiddenException;
@@ -24,6 +27,7 @@ use ApiEndpoints\Exceptions\UnauthorizedException;
 use ApiEndpoints\Exceptions\ValidationException;
 use ApiEndpoints\Services\AttachmentService;
 use ApiEndpoints\Services\PermissionChecker;
+use ApiEndpoints\Services\ThreadBody;
 use ApiEndpoints\Services\TicketService;
 use ApiEndpoints\Services\TicketValidatorService;
 use API;
@@ -32,6 +36,7 @@ use Exception;
 use PluginManager;
 use RuntimeException;
 use SqlFunction;
+use TextThreadEntryBody;
 use Ticket;
 use TicketApiController;
 use TicketForm;
@@ -306,6 +311,17 @@ class ExtendedTicketApiController extends TicketApiController
         // parentTicketNumber: User provides ticket NUMBER, we convert to ID
         $parentTicketNumber = $data['parentTicketNumber'] ?? null;
         $deptId = $data['deptId'] ?? null;
+
+        // The request parser makes every message without a data URL a text
+        // body, whose stored form is HTML-escaped. Markdown is stored as sent.
+        $message = $data['message'] ?? null;
+        if (
+            is_string($data['format'] ?? null)
+            && MessageFormat::tryFromString($data['format']) === MessageFormat::Markdown
+            && (is_string($message) || $message instanceof TextThreadEntryBody)
+        ) {
+            $data['message'] = ThreadBody::create((string)$message, 'markdown');
+        }
 
         // Remove all plugin-specific fields before passing to osTicket core,
         // which does not know them.
@@ -830,7 +846,7 @@ class ExtendedTicketApiController extends TicketApiController
     private function postInternalNote(Ticket $ticket, array $note, array $data): void
     {
         $noteVars = [
-            'note' => $note['text'],
+            'note' => ThreadBody::create($note['text'], $note['format']),
             'title' => $data['noteTitle'] ?? 'API Update',
             'format' => $note['format'],
             'poster' => 'API',

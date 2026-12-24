@@ -766,6 +766,11 @@ if (!class_exists('ThreadEntryBody')) {
             $this->body = $body;
             $this->type = $type;
         }
+
+        public function __toString(): string
+        {
+            return (string)$this->body;
+        }
     }
     class TextThreadEntryBody extends ThreadEntryBody
     {
