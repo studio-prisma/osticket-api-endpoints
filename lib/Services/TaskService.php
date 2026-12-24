@@ -16,6 +16,7 @@ declare(strict_types=1);
 namespace ApiEndpoints\Services;
 
 require_once __DIR__ . '/TicketValidatorService.php';
+require_once __DIR__ . '/ThreadBody.php';
 require_once __DIR__ . '/../Exceptions.php';
 
 use ApiEndpoints\Exceptions\ApiException;
@@ -24,7 +25,6 @@ use ApiEndpoints\Exceptions\NotFoundException;
 use ApiEndpoints\Exceptions\ValidationException;
 use AssignmentForm;
 use Dept;
-use HtmlThreadEntryBody;
 use ObjectModel;
 use Q;
 use RuntimeException;
@@ -692,9 +692,8 @@ class TaskService
     /**
      * Turn text into a thread entry body for the given format and run $fn
      *
-     * Markdown is handed to the Markdown Support plugin the same way as
-     * ticket notes: raw text plus $_POST['format']. Without the plugin the
-     * text is kept as plain text, so line breaks survive.
+     * For Markdown, the format and text are also set in $_POST for the call,
+     * where the Markdown Support plugin reads them.
      */
     private function withBody(string $text, string $format, callable $fn): mixed
     {
@@ -709,7 +708,7 @@ class TaskService
                 $_POST[$key] = $text;
             }
             try {
-                return $fn($text);
+                return $fn(ThreadBody::create($text, $format));
             } finally {
                 foreach ($saved as $key => $value) {
                     if ($value === null) {
@@ -721,10 +720,7 @@ class TaskService
             }
         }
 
-        $body = $format === 'html'
-            ? new HtmlThreadEntryBody($text)
-            : new TextThreadEntryBody($text);
-        return $fn($body);
+        return $fn(ThreadBody::create($text, $format));
     }
 
     /**

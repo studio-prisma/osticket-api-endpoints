@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Nothing yet
 
+## [3.1.1] - 2026-12-24
+
+### Fixed
+- Markdown and text notes on tickets, and Markdown descriptions, notes and updates of tasks, keep their line breaks with Markdown Support 2.3.0. They were stored as one line, so lists, headings and code blocks were lost. Entries stored that way are not repaired.
+- Markdown messages of new tickets are stored as sent. Since 3.1.0, `<`, `>`, `&` and quotes were stored escaped.
+
 ## [3.1.0] - 2026-12-24
 
 Base: upstream v3.0.0 (1357feb)

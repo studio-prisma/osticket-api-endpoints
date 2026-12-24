@@ -728,7 +728,7 @@ class UpdateTicketEndpointTest extends TestCase
         // Assert: Ticket returned, note was added (via mock)
         $this->assertEquals(999, $result->getId());
         $this->assertTrue($ticket->noteWasPosted); // Mock flag
-        $this->assertEquals('This is an internal note from API', $ticket->lastNoteContent);
+        $this->assertEquals('This is an internal note from API', (string)$ticket->lastNoteContent);
         $this->assertEquals('API Update', $ticket->lastNoteTitle); // Default title
     }
 
@@ -757,7 +757,7 @@ class UpdateTicketEndpointTest extends TestCase
         ]);
 
         $this->assertEquals(1000, $result->getId());
-        $this->assertEquals('Custom note content', $ticket->lastNoteContent);
+        $this->assertEquals('Custom note content', (string)$ticket->lastNoteContent);
         $this->assertEquals('Bug Investigation', $ticket->lastNoteTitle);
     }
 
@@ -819,7 +819,7 @@ class UpdateTicketEndpointTest extends TestCase
         $this->assertEquals(1002, $result->getId());
         $this->assertEquals(3, $result->getStatusId());
         $this->assertTrue($ticket->noteWasPosted);
-        $this->assertEquals('Issue resolved via API', $ticket->lastNoteContent);
+        $this->assertEquals('Issue resolved via API', (string)$ticket->lastNoteContent);
     }
 
     /**

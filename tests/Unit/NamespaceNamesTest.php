@@ -56,9 +56,8 @@ class NamespaceNamesTest extends TestCase
             }
         }
 
-        // Classes of other plugins, written with a leading backslash and
-        // loaded only when that plugin is active
-        $optional = ['WildcardApiController'];
+        // Classes of other plugins, loaded only when that plugin is active
+        $optional = ['WildcardApiController', 'MarkdownThreadEntryBody'];
         // osTicket classes without a stand-in in the bootstrap; PHPStan and
         // the smoke test check them against the real ones
         $core = [
