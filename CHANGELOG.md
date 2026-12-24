@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Nothing yet
 
-## [3.1.0] - Unreleased
+## [3.1.0] - 2026-12-24
 
 Base: upstream v3.0.0 (1357feb)
 
@@ -71,6 +71,7 @@ Brings this fork level with [markus-michalski/osticket-api-endpoints v3.0.0](htt
 
 ### Upgrade notes
 - **PHP 8.3 or later** is required.
+- **Markdown Support:** use version 2.3.0 or later of that plugin. With 2.2.x, `POST /api/tickets.json` answers `500` when Markdown Support is active, because it expects the message as a string.
 - **Remove old script files.** The old URLs work only after the script files of 2.x are gone from osTicket's `/api/` directory: the web server serves an existing file itself, and it answers `404`. The plugin removes its files and its block in `/api/.htaccess` on the first request after the upgrade when the web server's user may write there. If it may not (read-only installation, files owned by root, containers), remove `api/tickets-*.php` and `api/kb-*.php` of this plugin and its rewrite rules with your deployment, together with the plugin update. In a container that copied them at start, recreate the container; a restart keeps the files.
 - **Nginx:** the rule for osTicket's API must send `/api/tickets…` and `/api/kb…` to `api/http.php`. For the old URLs it must also cover `/api/tickets-….php…` and `/api/kb-….php…` before a general rule for `.php` files takes them.
 - **`401` and `403`:** clients that treat only `401` as "not allowed" have to handle `403` too.
