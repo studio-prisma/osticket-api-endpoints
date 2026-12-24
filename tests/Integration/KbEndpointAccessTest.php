@@ -1,9 +1,16 @@
 <?php
 
+declare(strict_types=1);
+
+use ApiEndpoints\Controllers\KbApiController;
+use ApiEndpoints\Enums\Permission;
+use ApiEndpoints\Exceptions\ForbiddenException;
+use ApiEndpoints\Exceptions\UnauthorizedException;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-require_once __DIR__ . '/../../controllers/ExtendedTicketApiController.php';
+require_once __DIR__ . '/../../lib/Controllers/KbApiController.php';
 require_once __DIR__ . '/../../class.ApiEndpointsPlugin.php';
 
 /**
@@ -15,20 +22,24 @@ require_once __DIR__ . '/../../class.ApiEndpointsPlugin.php';
  * touched; the FAQ operations themselves are covered against a real
  * osTicket in the devlab.
  */
-class KbEndpointAccessTest extends TestCase {
-
-    protected function setUp(): void {
+#[CoversClass(KbApiController::class)]
+class KbEndpointAccessTest extends TestCase
+{
+    protected function setUp(): void
+    {
         API::$mockData = [];
     }
 
-    private function useKey(array $permissions): void {
+    private function useKey(array $permissions): void
+    {
         API::$mockData['test-key'] = new API(['key' => 'test-api-key'] + $permissions);
     }
 
     /**
      * @return array<string, array{0: string, 1: callable}>
      */
-    public static function readEndpoints(): array {
+    public static function readEndpoints(): array
+    {
         return [
             'categories' => ['read the knowledge base', fn($c) => $c->listKbCategories()],
             'search' => ['read the knowledge base', fn($c) => $c->searchKbArticles([])],
@@ -39,7 +50,8 @@ class KbEndpointAccessTest extends TestCase {
     /**
      * @return array<string, array{0: string, 1: callable}>
      */
-    public static function writeEndpoints(): array {
+    public static function writeEndpoints(): array
+    {
         return [
             'category create' => ['change the knowledge base', fn($c) => $c->createKbCategory(['name' => 'xyz', 'description' => 'd'])],
             'category update' => ['change the knowledge base', fn($c) => $c->updateKbCategory('1', ['name' => 'xyz'])],
@@ -48,12 +60,14 @@ class KbEndpointAccessTest extends TestCase {
         ];
     }
 
-    public static function allEndpoints(): array {
+    public static function allEndpoints(): array
+    {
         return self::readEndpoints() + self::writeEndpoints();
     }
 
     #[DataProvider('allEndpoints')]
-    public function testTicketAndTaskPermissionsDoNotGrantKbAccess(string $action, callable $call): void {
+    public function testTicketAndTaskPermissionsDoNotGrantKbAccess(string $action, callable $call): void
+    {
         $this->useKey([
             'can_create_tickets' => true,
             'can_update_tickets' => true,
@@ -67,42 +81,48 @@ class KbEndpointAccessTest extends TestCase {
             'can_delete_tasks' => true,
         ]);
 
-        $this->expectException(Exception::class);
-        $this->expectExceptionCode(401);
+        $this->expectException(ForbiddenException::class);
         $this->expectExceptionMessage('API key not authorized to ' . $action);
-        $call(new ExtendedTicketApiController());
+        $call(new KbApiController());
     }
 
     #[DataProvider('writeEndpoints')]
-    public function testReadPermissionDoesNotAllowChanges(string $action, callable $call): void {
+    public function testReadPermissionDoesNotAllowChanges(string $action, callable $call): void
+    {
         $this->useKey(['can_read_kb' => true]);
 
-        $this->expectException(Exception::class);
-        $this->expectExceptionCode(401);
+        $this->expectException(ForbiddenException::class);
         $this->expectExceptionMessage('API key not authorized to ' . $action);
-        $call(new ExtendedTicketApiController());
+        $call(new KbApiController());
     }
 
     #[DataProvider('readEndpoints')]
-    public function testWritePermissionDoesNotAllowReading(string $action, callable $call): void {
+    public function testWritePermissionDoesNotAllowReading(string $action, callable $call): void
+    {
         $this->useKey(['can_write_kb' => true]);
 
-        $this->expectException(Exception::class);
-        $this->expectExceptionCode(401);
+        $this->expectException(ForbiddenException::class);
         $this->expectExceptionMessage('API key not authorized to ' . $action);
-        $call(new ExtendedTicketApiController());
+        $call(new KbApiController());
     }
 
-    public function testConfigAndEnumListTheSameKbColumns(): void {
-        $kbColumns = ['can_read_kb', 'can_write_kb'];
-
-        foreach ($kbColumns as $column) {
-            $this->assertContains($column, Permission::columnNames());
+    public function testEveryMethodNeedsAValidKey(): void
+    {
+        foreach (self::allEndpoints() as $name => [, $call]) {
+            try {
+                $call(new KbApiController());
+                $this->fail("$name answered without a key");
+            } catch (UnauthorizedException $e) {
+                $this->assertSame(401, $e->getStatus());
+            }
         }
-        $this->assertSame($kbColumns, array_keys(ApiEndpointsConfig::kbPermissions()));
-        $this->assertSame(
-            array_merge(array_keys(ApiEndpointsConfig::taskPermissions()), $kbColumns),
-            array_keys(ApiEndpointsConfig::extraPermissions())
-        );
+    }
+
+    public function testKbColumnsAreInTheEnum(): void
+    {
+        $this->assertContains('can_read_kb', Permission::columnNames());
+        $this->assertContains('can_write_kb', Permission::columnNames());
+        $this->assertNull(Permission::ReadKb->fallback());
+        $this->assertNull(Permission::WriteKb->fallback());
     }
 }

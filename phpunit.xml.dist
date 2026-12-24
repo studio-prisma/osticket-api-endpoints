@@ -5,6 +5,11 @@
          colors="true"
          displayDetailsOnTestsThatTriggerDeprecations="true"
          displayDetailsOnTestsThatTriggerWarnings="true"
+         displayDetailsOnPhpunitDeprecations="true"
+         displayDetailsOnSkippedTests="true"
+         failOnDeprecation="true"
+         failOnPhpunitDeprecation="true"
+         failOnSkipped="true"
          failOnRisky="true"
          failOnWarning="true"
          cacheDirectory=".phpunit.cache">
@@ -21,6 +26,8 @@
         <include>
             <directory suffix=".php">controllers</directory>
             <directory suffix=".php">lib</directory>
+            <file>class.ApiEndpointsPlugin.php</file>
+            <file>config.php</file>
         </include>
         <exclude>
             <directory suffix=".php">lib/Enums</directory>

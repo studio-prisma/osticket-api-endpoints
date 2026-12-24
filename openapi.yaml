@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: osTicket API Endpoints
-  version: 2.3.2
+  version: 3.1.0
   description: |
     Extended REST API for osTicket, provided by the **API Endpoints Plugin**.
 
@@ -17,12 +17,78 @@ info:
     All endpoints require an **API Key** sent via the `X-API-Key` header.
     Each key has granular permissions configured in the osTicket Admin Panel.
 
+    While the plugin or its "Enable API Endpoints" setting is off, its URLs
+    are not routed: osTicket answers `400 URL not supported`, and
+    `POST /tickets.json` is osTicket's own ticket creation.
+
+    ## URLs
+
+    Every endpoint is a route of osTicket's API dispatcher (`api/http.php`),
+    below `/api/tickets` and `/api/kb`. The web server must send every request
+    below them to `api/http.php`; on Apache, osTicket's own `api/.htaccess`
+    does that, on Nginx the rule for osTicket's API must cover
+    `/api/tickets…` and `/api/kb…`, not only `/api/tickets.json`. A known URL requested with an unsupported HTTP method
+    answers `405 Method Not Allowed`. Clients that cannot send `PATCH`, `PUT`
+    or `DELETE` can send `POST` with the form field `_method`.
+
+    ## URLs of versions up to 2.10.0
+
+    The URLs of the endpoint scripts of earlier versions still work: they are
+    routes to the same endpoints, with the same permissions, parameters and
+    responses. New clients should use the current URLs. An old script file
+    that is still in osTicket's `/api/` directory answers `404` and has to be
+    removed. On Nginx, the rule for osTicket's API must also cover these
+    URLs, and a rule for `.php` files must not take them first.
+
+    | Method | Old URL | Current URL |
+    |---|---|---|
+    | `GET` | `/tickets-get.php/{number}.{format}` | `/tickets/{number}.{format}` |
+    | `PATCH, PUT` | `/tickets-update.php/{number}.{format}` | `/tickets/{number}.{format}` |
+    | `DELETE` | `/tickets-delete.php/{number}.{format}` | `/tickets/{number}.{format}` |
+    | `POST` | `/tickets-reply.php/{number}.{format}` | `/tickets/{number}/reply.{format}` |
+    | `GET` | `/tickets-search.php` | `/tickets/search` |
+    | `GET` | `/tickets-stats.php` | `/tickets/stats` |
+    | `GET` | `/tickets-statuses.php` | `/tickets/statuses` |
+    | `GET` | `/tickets-attachment-download.php/{file_id}.{format}` | `/tickets/attachments/{file_id}.{format}` |
+    | `GET` | `/tickets-subtickets-list.php/{number}.{format}` | `/tickets/{number}/subtickets.{format}` |
+    | `POST` | `/tickets-subtickets-create.php/{number}.{format}` | `/tickets/{number}/subtickets.{format}` |
+    | `GET` | `/tickets-subtickets-parent.php/{number}.{format}` | `/tickets/{number}/parent.{format}` |
+    | `DELETE` | `/tickets-subtickets-unlink.php/{number}.{format}` | `/tickets/{number}/parent.{format}` |
+    | `GET` | `/tickets-tasks-search.php` | `/tickets/tasks/search` |
+    | `POST` | `/tickets-tasks-create.php` | `/tickets/tasks.json` |
+    | `GET` | `/tickets-tasks-get.php/{number}.{format}` | `/tickets/tasks/{number}.{format}` |
+    | `PATCH, PUT` | `/tickets-tasks-update.php/{number}.{format}` | `/tickets/tasks/{number}.{format}` |
+    | `DELETE` | `/tickets-tasks-delete.php/{number}.{format}` | `/tickets/tasks/{number}.{format}` |
+    | `GET` | `/kb-categories-list.php` | `/kb/categories.json` |
+    | `POST` | `/kb-categories-create.php` | `/kb/categories.json` |
+    | `PATCH, PUT` | `/kb-categories-update.php/{id}.{format}` | `/kb/categories/{id}.{format}` |
+    | `GET` | `/kb-faq-search.php` | `/kb/articles/search` |
+    | `POST` | `/kb-faq-create.php` | `/kb/articles.json` |
+    | `GET` | `/kb-faq-get.php/{id}.{format}` | `/kb/articles/{id}.{format}` |
+    | `PATCH, PUT` | `/kb-faq-update.php/{id}.{format}` | `/kb/articles/{id}.{format}` |
+
+    ## Errors
+
+    Errors are answered in the format of the URL: JSON
+    (`{"error": true, "message": "…"}`) for `.json` and for routes without
+    extension, XML (`<response><error>true</error><message>…</message></response>`)
+    for `.xml`. `POST /tickets.email` answers errors as plain text.
+
+    `401` means a missing or invalid API key, `403` a valid key without the
+    permission for the endpoint. Client errors (4xx), `500` for a missing or
+    inactive Subticket Manager plugin or a missing PHP XML extension, and
+    server errors that osTicket's own checks report (for example when it
+    cannot create a ticket) return a descriptive message. Every other error
+    returns `500` with the generic message `Internal server error`; details
+    are written to the server log.
+
     ## Response Formats
 
-    Most GET endpoints support `.json` and `.xml` via the URL extension.
+    The endpoints answer in JSON or XML, chosen by the URL extension
+    (`.json` or `.xml`).
   contact:
-    name: Markus Michalski
-    url: https://github.com/markus-michalski/osticket-api-endpoints
+    name: Studio Prisma (fork of markus-michalski/osticket-api-endpoints)
+    url: https://github.com/studio-prisma/osticket-api-endpoints
   license:
     name: GPL-2.0
     url: https://opensource.org/licenses/GPL-2.0
@@ -94,17 +160,16 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
 
-  /tickets-get.php/{number}.{format}:
+  /tickets/{number}.{format}:
     get:
       operationId: getTicket
       summary: Retrieve a single ticket
       description: |
         Get full ticket details including all thread entries (messages, responses, notes).
 
-        Lookup logic: tries `lookupByNumber()` first, then falls back to `lookup()` (by ID).
+        The ticket is looked up by its ticket number only; an internal ticket ID is
+        not accepted. An unknown number returns 404.
       tags:
         - Ticket Management
       parameters:
@@ -123,8 +188,6 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-
-  /tickets-update.php/{number}.{format}:
     patch:
       operationId: updateTicket
       summary: Update a ticket
@@ -146,6 +209,12 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/UpdateTicketRequest'
+          application/xml:
+            schema:
+              $ref: '#/components/schemas/UpdateTicketRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/UpdateTicketRequest'
       responses:
         '200':
           description: Ticket updated successfully
@@ -163,13 +232,44 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteTicket
+      summary: Delete a ticket permanently
+      description: |
+        Permanently delete a ticket and all associated data (thread entries, attachments).
 
-  /tickets-reply.php/{number}.{format}:
+        **This action is irreversible!**
+
+        The `can_delete_tickets` permission is **disabled by default** on all API keys.
+
+        The response is the **deleted ticket number as plain text** (not JSON).
+      tags:
+        - Ticket Management
+      parameters:
+        - $ref: '#/components/parameters/ticketNumber'
+        - $ref: '#/components/parameters/responseFormat'
+      responses:
+        '200':
+          description: Ticket deleted successfully
+          content:
+            text/plain:
+              schema:
+                type: string
+                examples:
+                  - '781258'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /tickets/{number}/reply.{format}:
     post:
       operationId: replyToTicket
       summary: Reply to the customer
       description: |
-        Post a public reply. Unlike the internal note of `tickets-update.php`,
+        Post a public reply. Unlike an internal note (`note` on ticket update),
         the customer sees it, and osTicket emails it to the recipients unless
         `alert` is `false`. A sent email cannot be recalled.
 
@@ -202,7 +302,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          description: No reply agent configured, agent inactive, or agent not allowed to reply to this ticket
+          description: API key without `can_reply_tickets`, no reply agent configured, agent inactive, or agent not allowed to reply to this ticket
           content:
             application/json:
               schema:
@@ -210,7 +310,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
-  /tickets-search.php:
+  /tickets/search.{format}:
     get:
       operationId: searchTickets
       summary: Search tickets
@@ -221,9 +321,12 @@ paths:
         Returns a **direct JSON array** (not wrapped in an object).
 
         Search results do **not** include thread entries (performance optimization).
+
+        The format extension can be left out; the response is then JSON.
       tags:
         - Ticket Management
       parameters:
+        - $ref: '#/components/parameters/responseFormat'
         - name: query
           in: query
           description: Search in ticket subject (case-insensitive)
@@ -291,52 +394,23 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
-  /tickets-delete.php/{number}.{format}:
-    delete:
-      operationId: deleteTicket
-      summary: Delete a ticket permanently
-      description: |
-        Permanently delete a ticket and all associated data (thread entries, attachments).
-
-        **This action is irreversible!**
-
-        The `can_delete_tickets` permission is **disabled by default** on all API keys.
-
-        The response is the **deleted ticket number as plain text** (not JSON).
-      tags:
-        - Ticket Management
-      parameters:
-        - $ref: '#/components/parameters/ticketNumber'
-        - $ref: '#/components/parameters/responseFormat'
-      responses:
-        '200':
-          description: Ticket deleted successfully
-          content:
-            text/plain:
-              schema:
-                type: string
-                examples:
-                  - '781258'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
   # ===========================================================================
   # Statistics
   # ===========================================================================
 
-  /tickets-stats.php:
+  /tickets/stats.{format}:
     get:
       operationId: getTicketStats
       summary: Get ticket statistics
       description: |
         Retrieve comprehensive ticket statistics including global counts,
         department breakdown, and staff performance metrics.
+
+        The format extension can be left out; the response is then JSON.
       tags:
         - Statistics
+      parameters:
+        - $ref: '#/components/parameters/responseFormat'
       responses:
         '200':
           description: Ticket statistics
@@ -349,15 +423,19 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
-  /tickets-statuses.php:
+  /tickets/statuses.{format}:
     get:
       operationId: listStatuses
       summary: List all ticket statuses
       description: |
         Retrieve all available ticket statuses with their IDs, names, and states.
         Useful for dynamically looking up status IDs by name.
+
+        The format extension can be left out; the response is then JSON.
       tags:
         - Statistics
+      parameters:
+        - $ref: '#/components/parameters/responseFormat'
       responses:
         '200':
           description: Array of ticket statuses
@@ -376,49 +454,7 @@ paths:
   # Subticket Management
   # ===========================================================================
 
-  /tickets-subtickets-parent.php/{number}.{format}:
-    get:
-      operationId: getParentTicket
-      summary: Get parent ticket
-      description: |
-        Retrieve the parent ticket of a child ticket (subticket).
-        Returns `{"parent": null}` if the ticket has no parent.
-      tags:
-        - Subticket Management
-      parameters:
-        - name: number
-          in: path
-          required: true
-          description: Child ticket number
-          schema:
-            type: string
-        - $ref: '#/components/parameters/responseFormat'
-      responses:
-        '200':
-          description: Parent ticket or null
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                  - parent
-                properties:
-                  parent:
-                    oneOf:
-                      - $ref: '#/components/schemas/SubticketInfo'
-                      - type: 'null'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
-
-  /tickets-subtickets-list.php/{number}.{format}:
+  /tickets/{number}/subtickets.{format}:
     get:
       operationId: getChildTickets
       summary: Get child tickets
@@ -426,6 +462,8 @@ paths:
         Retrieve all child tickets (subtickets) of a parent ticket.
         Returns `{"children": []}` if no subtickets exist.
         Only returns direct children (no grandchildren).
+
+        Requires the `can_manage_subtickets` and `can_read_tickets` permissions.
       tags:
         - Subticket Management
       parameters:
@@ -458,10 +496,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
-
-  /tickets-subtickets-create.php/{parentNumber}.{format}:
+        '500':
+          $ref: '#/components/responses/PluginUnavailable'
     post:
       operationId: createSubticketLink
       summary: Create subticket link
@@ -472,15 +508,14 @@ paths:
         1. Parent and child are not the same ticket
         2. Parent ticket exists
         3. Child ticket exists
-        4. API key has department access to both tickets
-        5. Child does not already have a parent
+        4. Child does not already have a parent
 
         Uses HTTP 422 (not 409) for duplicate relationships because osTicket's
         `Http::response()` does not support 409.
       tags:
         - Subticket Management
       parameters:
-        - name: parentNumber
+        - name: number
           in: path
           required: true
           description: Parent ticket number
@@ -489,8 +524,31 @@ paths:
         - $ref: '#/components/parameters/responseFormat'
       requestBody:
         required: true
+        description: The body is read in the format of the URL extension (`.json` or `.xml`).
         content:
           application/json:
+            schema:
+              type: object
+              required:
+                - childId
+              properties:
+                childId:
+                  type: string
+                  description: Child ticket number
+                  examples:
+                    - '781259'
+          application/xml:
+            schema:
+              type: object
+              required:
+                - childId
+              properties:
+                childId:
+                  type: string
+                  description: Child ticket number
+                  examples:
+                    - '781259'
+          application/x-www-form-urlencoded:
             schema:
               type: object
               required:
@@ -532,10 +590,55 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
+            application/xml:
+              schema:
+                $ref: '#/components/schemas/XmlErrorResponse'
+        '500':
+          $ref: '#/components/responses/PluginUnavailable'
 
-  /tickets-subtickets-unlink.php/{number}.{format}:
+  /tickets/{number}/parent.{format}:
+    get:
+      operationId: getParentTicket
+      summary: Get parent ticket
+      description: |
+        Retrieve the parent ticket of a child ticket (subticket).
+        Returns `{"parent": null}` if the ticket has no parent.
+
+        Requires the `can_manage_subtickets` and `can_read_tickets` permissions.
+      tags:
+        - Subticket Management
+      parameters:
+        - name: number
+          in: path
+          required: true
+          description: Child ticket number
+          schema:
+            type: string
+        - $ref: '#/components/parameters/responseFormat'
+      responses:
+        '200':
+          description: Parent ticket or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - parent
+                properties:
+                  parent:
+                    oneOf:
+                      - $ref: '#/components/schemas/SubticketInfo'
+                      - type: 'null'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/PluginUnavailable'
     delete:
       operationId: unlinkSubticket
       summary: Unlink subticket
@@ -577,14 +680,14 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
-        '501':
-          $ref: '#/components/responses/NotImplemented'
+        '500':
+          $ref: '#/components/responses/PluginUnavailable'
 
   # ===========================================================================
   # Attachments
   # ===========================================================================
 
-  /tickets-attachment-download.php/{file_id}.{format}:
+  /tickets/attachments/{file_id}.{format}:
     get:
       operationId: downloadAttachment
       summary: Download a ticket attachment
@@ -592,9 +695,8 @@ paths:
         Download a ticket attachment by file ID. Returns file metadata and
         Base64-encoded file content.
 
-        **Security:** The endpoint verifies that the file ID belongs to a ticket
-        attachment (via `ost_ticket_attachment` table) before serving content.
-        Arbitrary `ost_file` access is not possible.
+        Only files attached to a thread entry of a ticket are served. Files
+        attached to other objects (tasks, FAQs, canned responses) return 403.
 
         **File size:** Suitable for files up to ~10 MB. For very large files,
         consider downloading directly from the osTicket web interface.
@@ -633,7 +735,7 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
-          description: File not linked to a ticket attachment
+          description: File is not attached to a ticket
           content:
             application/json:
               schema:
@@ -655,7 +757,45 @@ paths:
   # Task Management
   # ===========================================================================
 
-  /tickets-tasks-get.php/{number}.{format}:
+  /tickets/tasks.{format}:
+    post:
+      operationId: createTask
+      summary: Create a task
+      description: |
+        Creates a task, standalone or linked to a ticket, as the "Tasks as
+        Agent". osTicket sends its usual new-task and assignment alerts to
+        agents. Linking to a ticket adds an internal note there.
+
+        Requires `can_create_tasks` and the "Tasks as Agent" setting. The
+        agent needs the task-create permission in the department (and the
+        assign permission when `staffId`/`teamId` is set).
+      tags:
+        - Task Management
+      parameters:
+        - $ref: '#/components/parameters/responseFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTaskRequest'
+      responses:
+        '201':
+          description: Task created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TaskAgentForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /tickets/tasks/{number}.{format}:
     get:
       operationId: getTask
       summary: Get a task with its thread
@@ -678,10 +818,103 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateTask
+      summary: Update a task
+      description: |
+        Changes a task as the "Tasks as Agent". All fields are optional.
+        Every input and every permission is checked before the first change
+        is written. Unchanged values are skipped; `changed` lists what was
+        applied.
+
+        Role permissions per action: title, ticket link and due date need
+        edit, `departmentId` transfer, `staffId`/`teamId`/`unassign` assign,
+        `status` close, `response` reply. Notes need access to the task only.
+
+        Requires `can_update_tasks` and the "Tasks as Agent" setting.
+
+        Also accepts `PUT` method.
+      tags:
+        - Task Management
+      parameters:
+        - $ref: '#/components/parameters/taskNumber'
+        - $ref: '#/components/parameters/responseFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTaskRequest'
+      responses:
+        '200':
+          description: Task updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/TaskDetail'
+                  - type: object
+                    properties:
+                      changed:
+                        type: array
+                        items:
+                          type: string
+                          enum: [title, ticket, dueDate, departmentId, assign, unassign, status, note, response]
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TaskAgentForbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteTask
+      summary: Delete a task
+      description: |
+        Deletes the task with its thread and form data as the "Tasks as
+        Agent". A linked ticket gets an internal note. Requires
+        `can_delete_tasks`, the "Tasks as Agent" setting and the task-delete
+        permission of the agent's role.
+      tags:
+        - Task Management
+      parameters:
+        - $ref: '#/components/parameters/taskNumber'
+        - $ref: '#/components/parameters/responseFormat'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                comments:
+                  type: string
+                  description: Reason, written to the system log
+      responses:
+        '200':
+          description: Task deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  number:
+                    type: string
+                  title:
+                    type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/TaskAgentForbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
-  /tickets-tasks-search.php:
+  /tickets/tasks/search.{format}:
     get:
       operationId: searchTasks
       summary: Search tasks
@@ -691,6 +924,7 @@ paths:
       tags:
         - Task Management
       parameters:
+        - $ref: '#/components/parameters/responseFormat'
         - name: ticket
           in: query
           description: Only tasks linked to this ticket number
@@ -771,135 +1005,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /tickets-tasks-create.php:
-    post:
-      operationId: createTask
-      summary: Create a task
-      description: |
-        Creates a task, standalone or linked to a ticket, as the "Tasks as
-        Agent". osTicket sends its usual new-task and assignment alerts to
-        agents. Linking to a ticket adds an internal note there.
-
-        Requires `can_create_tasks` and the "Tasks as Agent" setting. The
-        agent needs the task-create permission in the department (and the
-        assign permission when `staffId`/`teamId` is set).
-      tags:
-        - Task Management
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateTaskRequest'
-      responses:
-        '201':
-          description: Task created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TaskDetail'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
         '403':
-          $ref: '#/components/responses/TaskAgentForbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /tickets-tasks-update.php/{number}.{format}:
-    patch:
-      operationId: updateTask
-      summary: Update a task
-      description: |
-        Changes a task as the "Tasks as Agent". All fields are optional.
-        Every input and every permission is checked before the first change
-        is written. Unchanged values are skipped; `changed` lists what was
-        applied.
-
-        Role permissions per action: title, ticket link and due date need
-        edit, `departmentId` transfer, `staffId`/`teamId`/`unassign` assign,
-        `status` close, `response` reply. Notes need access to the task only.
-
-        Requires `can_update_tasks` and the "Tasks as Agent" setting.
-      tags:
-        - Task Management
-      parameters:
-        - $ref: '#/components/parameters/taskNumber'
-        - $ref: '#/components/parameters/responseFormat'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UpdateTaskRequest'
-      responses:
-        '200':
-          description: Task updated
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/TaskDetail'
-                  - type: object
-                    properties:
-                      changed:
-                        type: array
-                        items:
-                          type: string
-                          enum: [title, ticket, dueDate, departmentId, assign, unassign, status, note, response]
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/TaskAgentForbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /tickets-tasks-delete.php/{number}.{format}:
-    delete:
-      operationId: deleteTask
-      summary: Delete a task
-      description: |
-        Deletes the task with its thread and form data as the "Tasks as
-        Agent". A linked ticket gets an internal note. Requires
-        `can_delete_tasks`, the "Tasks as Agent" setting and the task-delete
-        permission of the agent's role.
-      tags:
-        - Task Management
-      parameters:
-        - $ref: '#/components/parameters/taskNumber'
-        - $ref: '#/components/parameters/responseFormat'
-      requestBody:
-        required: false
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                comments:
-                  type: string
-                  description: Reason, written to the system log
-      responses:
-        '200':
-          description: Task deleted
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  number:
-                    type: string
-                  title:
-                    type: string
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/TaskAgentForbidden'
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -907,13 +1014,15 @@ paths:
   # Knowledge Base
   # ===========================================================================
 
-  /kb-categories-list.php:
+  /kb/categories.{format}:
     get:
       operationId: listKbCategories
       summary: List FAQ categories
       description: All categories with parent, visibility and article count. Requires `can_read_kb`.
       tags:
         - Knowledge Base
+      parameters:
+        - $ref: '#/components/parameters/responseFormat'
       responses:
         '200':
           description: Categories
@@ -930,8 +1039,8 @@ paths:
                       $ref: '#/components/schemas/KbCategory'
         '401':
           $ref: '#/components/responses/Unauthorized'
-
-  /kb-categories-create.php:
+        '403':
+          $ref: '#/components/responses/Forbidden'
     post:
       operationId: createKbCategory
       summary: Create an FAQ category
@@ -941,6 +1050,8 @@ paths:
         `visibility` is set. Requires `can_write_kb`.
       tags:
         - Knowledge Base
+      parameters:
+        - $ref: '#/components/parameters/responseFormat'
       requestBody:
         required: true
         content:
@@ -958,10 +1069,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
-  /kb-categories-update.php/{id}.{format}:
+  /kb/categories/{id}.{format}:
     patch:
       operationId: updateKbCategory
       summary: Change an FAQ category
@@ -969,6 +1082,8 @@ paths:
         Fields left out keep their value. A category cannot become its own
         parent or move below one of its subcategories. Nothing is deleted.
         Requires `can_write_kb`.
+
+        Also accepts `PUT` method.
       tags:
         - Knowledge Base
       parameters:
@@ -991,10 +1106,110 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
-  /kb-faq-search.php:
+  /kb/articles.{format}:
+    post:
+      operationId: createKbArticle
+      summary: Create an FAQ article
+      description: |
+        Creates an article through osTicket's `FAQ::update()`: the answer is
+        sanitized like in the staff UI, tags are stripped from the title,
+        duplicate titles are refused. Internal unless `visibility` is set.
+        Requires `can_write_kb`.
+      tags:
+        - Knowledge Base
+      parameters:
+        - $ref: '#/components/parameters/responseFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/KbArticleRequest'
+                - required: [question, answer, categoryId]
+      responses:
+        '201':
+          description: Article created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KbArticleDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /kb/articles/{id}.{format}:
+    get:
+      operationId: getKbArticle
+      summary: Get an FAQ article
+      description: Article with answer (HTML), notes and help topics. Requires `can_read_kb`.
+      tags:
+        - Knowledge Base
+      parameters:
+        - $ref: '#/components/parameters/kbId'
+        - $ref: '#/components/parameters/responseFormat'
+      responses:
+        '200':
+          description: Article
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KbArticleDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateKbArticle
+      summary: Change an FAQ article
+      description: |
+        Fields left out keep their value; linked help topics and attachments
+        stay. `visibility: internal` hides an article from the portal. There
+        is no delete. Requires `can_write_kb`.
+
+        Also accepts `PUT` method.
+      tags:
+        - Knowledge Base
+      parameters:
+        - $ref: '#/components/parameters/kbId'
+        - $ref: '#/components/parameters/responseFormat'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KbArticleRequest'
+      responses:
+        '200':
+          description: Article changed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KbArticleDetail'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /kb/articles/search.{format}:
     get:
       operationId: searchKbArticles
       summary: Search FAQ articles
@@ -1004,6 +1219,7 @@ paths:
       tags:
         - Knowledge Base
       parameters:
+        - $ref: '#/components/parameters/responseFormat'
         - name: query
           in: query
           schema:
@@ -1058,96 +1274,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
-
-  /kb-faq-get.php/{id}.{format}:
-    get:
-      operationId: getKbArticle
-      summary: Get an FAQ article
-      description: Article with answer (HTML), notes and help topics. Requires `can_read_kb`.
-      tags:
-        - Knowledge Base
-      parameters:
-        - $ref: '#/components/parameters/kbId'
-        - $ref: '#/components/parameters/responseFormat'
-      responses:
-        '200':
-          description: Article
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/KbArticleDetail'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /kb-faq-create.php:
-    post:
-      operationId: createKbArticle
-      summary: Create an FAQ article
-      description: |
-        Creates an article through osTicket's `FAQ::update()`: the answer is
-        sanitized like in the staff UI, tags are stripped from the title,
-        duplicate titles are refused. Internal unless `visibility` is set.
-        Requires `can_write_kb`.
-      tags:
-        - Knowledge Base
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              allOf:
-                - $ref: '#/components/schemas/KbArticleRequest'
-                - required: [question, answer, categoryId]
-      responses:
-        '201':
-          description: Article created
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/KbArticleDetail'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
-  /kb-faq-update.php/{id}.{format}:
-    patch:
-      operationId: updateKbArticle
-      summary: Change an FAQ article
-      description: |
-        Fields left out keep their value; linked help topics and attachments
-        stay. `visibility: internal` hides an article from the portal. There
-        is no delete. Requires `can_write_kb`.
-      tags:
-        - Knowledge Base
-      parameters:
-        - $ref: '#/components/parameters/kbId'
-        - $ref: '#/components/parameters/responseFormat'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/KbArticleRequest'
-      responses:
-        '200':
-          description: Article changed
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/KbArticleDetail'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
+        '403':
+          $ref: '#/components/responses/Forbidden'
 
 # =============================================================================
 # Components
@@ -1166,16 +1294,10 @@ components:
       name: number
       in: path
       required: true
-      description: Ticket number or internal ticket ID
+      description: Ticket number (not the internal ticket ID). An unknown number returns 404.
       schema:
         type: string
-      examples:
-        byNumber:
-          value: '781258'
-          summary: By ticket number
-        byId:
-          value: '123'
-          summary: By internal ID
+      example: '781258'
 
     taskNumber:
       name: number
@@ -1213,6 +1335,9 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+        application/xml:
+          schema:
+            $ref: '#/components/schemas/XmlErrorResponse'
 
     Unauthorized:
       description: Missing or invalid API key
@@ -1220,6 +1345,9 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+        application/xml:
+          schema:
+            $ref: '#/components/schemas/XmlErrorResponse'
 
     Forbidden:
       description: API key lacks required permission
@@ -1227,6 +1355,9 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+        application/xml:
+          schema:
+            $ref: '#/components/schemas/XmlErrorResponse'
 
     NotFound:
       description: Resource not found
@@ -1234,6 +1365,9 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+        application/xml:
+          schema:
+            $ref: '#/components/schemas/XmlErrorResponse'
 
     TaskAgentForbidden:
       description: |
@@ -1244,12 +1378,15 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
 
-    NotImplemented:
-      description: Feature/Plugin not available (e.g., Subticket Manager Plugin not installed)
+    PluginUnavailable:
+      description: Subticket Manager plugin not installed or not active
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+        application/xml:
+          schema:
+            $ref: '#/components/schemas/XmlErrorResponse'
 
   schemas:
     # =========================================================================
@@ -1265,6 +1402,22 @@ components:
         error:
           type: boolean
           const: true
+        message:
+          type: string
+          description: Human-readable error description
+
+    XmlErrorResponse:
+      type: object
+      description: Error of an `.xml` route
+      xml:
+        name: response
+      required:
+        - error
+        - message
+      properties:
+        error:
+          type: string
+          const: 'true'
         message:
           type: string
           description: Human-readable error description
@@ -1317,18 +1470,21 @@ components:
             - markdown
           default: text
           description: |
-            Message format. `markdown` requires the Markdown Support Plugin
-            to be installed (otherwise returns 501).
+            Message format. If the plugin setting "Require Markdown plugin"
+            is on, `markdown` requires an active Markdown Support plugin
+            (otherwise returns 400).
         departmentId:
           oneOf:
             - type: string
             - type: integer
           description: Department name (case-insensitive) or ID
-        parentTicketId:
-          oneOf:
-            - type: string
-            - type: integer
-          description: Parent ticket number or ID (creates as subticket)
+        parentTicketNumber:
+          type: string
+          description: |
+            Parent ticket number (creates as subticket). An internal ticket ID is
+            not accepted; an unknown number returns 404.
+            Requires the `can_manage_subtickets` permission; without it the
+            request is rejected with 403.
         topicId:
           type: integer
           description: Help Topic ID
@@ -1376,7 +1532,10 @@ components:
           oneOf:
             - type: string
             - type: integer
-          description: Status name (case-insensitive) or ID
+          description: |
+            Status name (case-insensitive) or ID. Only statuses in the
+            `open` or `closed` state can be set; archived or deleted
+            statuses are rejected with 400.
           examples:
             - 'Resolved'
             - 3
@@ -1409,7 +1568,10 @@ components:
           oneOf:
             - type: string
             - type: integer
-          description: Staff username or ID
+          description: |
+            Staff username or ID. The agent must be active and have access
+            to the ticket's department (after a `departmentId` change in the
+            same request); otherwise 400.
         priorityId:
           oneOf:
             - type: string
@@ -1431,7 +1593,10 @@ components:
           description: Due date (ISO 8601). Set to `null` to clear.
         parentTicketNumber:
           type: string
-          description: Parent ticket number (makes this a subticket)
+          description: |
+            Parent ticket number (makes this a subticket).
+            Requires the `can_manage_subtickets` permission; without it the
+            request is rejected with 403.
         note:
           type: string
           description: Internal note (visible to staff only)
@@ -1535,7 +1700,9 @@ components:
             - string
             - 'null'
         topicId:
-          type: integer
+          type:
+            - integer
+            - 'null'
         topic:
           type:
             - string
@@ -1544,20 +1711,74 @@ components:
           type: integer
         user:
           type: object
+          description: |
+            The ticket's owner. `name` and `email` are osTicket's own objects,
+            serialized as they are; use `name.name` and `email.email` for the plain values.
           properties:
             name:
-              type: string
+              type: object
+              properties:
+                format:
+                  type: string
+                  examples:
+                    - original
+                parts:
+                  type: object
+                  description: The name split into its parts
+                  properties:
+                    salutation:
+                      type: string
+                    first:
+                      type: string
+                    middle:
+                      type: string
+                    last:
+                      type: string
+                    suffix:
+                      type: string
+                name:
+                  type: string
+                  description: The full name
             email:
-              type: string
-              format: email
+              type: object
+              properties:
+                email:
+                  type: string
+                  format: email
+                address:
+                  type: string
+                  description: Name and address as in a mail header
+                  examples:
+                    - '"Jane Doe" <jane@example.com>'
         staffId:
           type:
             - integer
             - 'null'
         staff:
           type:
-            - string
+            - object
             - 'null'
+          description: |
+            The assigned agent. osTicket's own name object, serialized as it is;
+            use `staff.name` for the plain full name.
+          properties:
+            format:
+              type: string
+            parts:
+              type: object
+              properties:
+                salutation:
+                  type: string
+                first:
+                  type: string
+                middle:
+                  type: string
+                last:
+                  type: string
+                suffix:
+                  type: string
+            name:
+              type: string
         teamId:
           type:
             - integer
@@ -1593,9 +1814,13 @@ components:
             - 'null'
           description: Close date (null if not closed)
         isOverdue:
-          type: boolean
+          type: integer
+          enum: [0, 1]
+          description: 1 when the ticket is overdue, otherwise 0
         isAnswered:
-          type: boolean
+          type: integer
+          enum: [0, 1]
+          description: 1 when the ticket has been answered, otherwise 0
         source:
           type: string
         ip:
@@ -1620,25 +1845,66 @@ components:
         type:
           type: string
           enum:
-            - message
-            - response
-            - note
+            - M
+            - R
+            - N
           description: |
-            `message` = user message,
-            `response` = staff response,
-            `note` = internal note (staff only)
+            `M` = user message,
+            `R` = staff response,
+            `N` = internal note (staff only)
         poster:
           type: string
         timestamp:
           type: string
         body:
-          type: string
+          type: object
+          description: |
+            The entry's text as osTicket's body object. `body` is the text itself,
+            `type` its format (`text`, `html` or `markdown`).
+          properties:
+            body:
+              type: string
+            type:
+              type: string
+              examples:
+                - text
+            stripped_images:
+              type: array
+              items: {}
+            embedded_images:
+              type: array
+              items: {}
+            options:
+              type: object
+              additionalProperties: true
         staffId:
           type: integer
           description: Present on staff responses and notes
         staff:
-          type: string
-          description: Staff name (present on staff responses and notes)
+          type:
+            - object
+            - 'null'
+          description: |
+            The agent who wrote the entry. osTicket's own name object, serialized as it is;
+            use `staff.name` for the plain full name.
+          properties:
+            format:
+              type: string
+            parts:
+              type: object
+              properties:
+                salutation:
+                  type: string
+                first:
+                  type: string
+                middle:
+                  type: string
+                last:
+                  type: string
+                suffix:
+                  type: string
+            name:
+              type: string
         userId:
           type: integer
           description: Present on user messages
@@ -1699,8 +1965,29 @@ components:
             - 'null'
         staff:
           type:
-            - string
+            - object
             - 'null'
+          description: |
+            The assigned agent. osTicket's own name object, serialized as it is;
+            use `staff.name` for the plain full name.
+          properties:
+            format:
+              type: string
+            parts:
+              type: object
+              properties:
+                salutation:
+                  type: string
+                first:
+                  type: string
+                middle:
+                  type: string
+                last:
+                  type: string
+                suffix:
+                  type: string
+            name:
+              type: string
         teamId:
           type:
             - integer
@@ -1718,9 +2005,11 @@ components:
             - string
             - 'null'
         isOverdue:
-          type: boolean
+          type: integer
+          enum: [0, 1]
         isAnswered:
-          type: boolean
+          type: integer
+          enum: [0, 1]
 
     # =========================================================================
     # Statistics

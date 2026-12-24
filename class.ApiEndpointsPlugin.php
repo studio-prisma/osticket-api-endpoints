@@ -9,45 +9,76 @@ if (file_exists(__DIR__ . '/config.php')) {
     require_once __DIR__ . '/config.php';
 }
 
+// Response helper, routes and handlers of the API endpoints
+require_once __DIR__ . '/lib/Http/ApiBootstrap.php';
+require_once __DIR__ . '/lib/ApiEndpointHandlers.php';
+require_once __DIR__ . '/lib/ApiEndpointRoutes.php';
+require_once __DIR__ . '/lib/LegacyApiCleanup.php';
+require_once __DIR__ . '/lib/ApiRequestParser.php';
+require_once __DIR__ . '/lib/Enums/Permission.php';
+require_once __DIR__ . '/lib/Exceptions.php';
+
+use ApiEndpoints\ApiEndpointHandlers;
+use ApiEndpoints\ApiEndpointRoutes;
+use ApiEndpoints\ApiRequestParser;
+use ApiEndpoints\Controllers\ExtendedTicketApiController;
+use ApiEndpoints\Enums\Permission;
+use ApiEndpoints\Exceptions\ValidationException;
+use ApiEndpoints\Http\ApiBootstrap;
+use ApiEndpoints\LegacyApiCleanup;
+
 /**
  * API Endpoints Plugin for osTicket 1.18.x
  *
  * Extends osTicket API with additional endpoints and parameters:
- * - POST /tickets with format (markdown/html/text), departmentId, parentTicketId
- * - Future: GET, UPDATE, SEARCH, STATS endpoints
- *
- * Features:
- * - Signal-based architecture (works with both Standard and Wildcard APIs)
- * - Markdown Plugin integration via $_POST['format'] bridge
- * - Subticket support via parentTicketId parameter
- * - Department selection via departmentId parameter
- * - No core file modifications needed
+ * - POST /tickets with format (markdown/html/text), departmentId, parentTicketNumber
+ * - get, update, delete, search, statistics, statuses, attachment download
+ *   and subtickets below /api/tickets (see ApiEndpointRoutes)
+ * - customer replies and tasks below /api/tickets, knowledge base articles
+ *   and categories below /api/kb
  *
  * Architecture:
- * - Uses Signal::connect('api') for route registration
+ * - Every endpoint is a route of osTicket's api dispatcher, registered on
+ *   the 'api' signal. The plugin writes nothing outside its own directory;
+ *   it only removes the scripts and rewrite rules earlier versions put into
+ *   osTicket's /api/ directory (see LegacyApiCleanup)
  * - ExtendedTicketApiController extends TicketApiController
- * - Validation methods in controller (TDD-covered)
+ * - No core file modifications needed
  */
-class ApiEndpointsPlugin extends Plugin {
-    var $config_class = 'ApiEndpointsConfig';
+class ApiEndpointsPlugin extends Plugin
+{
+    public $config_class = 'ApiEndpointsConfig';
+
+    /**
+     * Seconds to wait before a failed upgrade is tried again
+     */
+    public const UPGRADE_RETRY_SECONDS = 300;
+
+    /**
+     * Client error statuses ticket creation keeps; other client errors of
+     * its checks are answered with 400
+     */
+    private const CREATE_KEPT_CLIENT_STATUSES = [401, 403, 415];
 
     // Static config cache for Signal callbacks
     // Signal callbacks get a new instance without proper config
     // So we cache config values statically during bootstrap
-    static $cached_config = null;
+    public static $cached_config = null;
 
 
     /**
      * Only one instance of this plugin makes sense
      */
-    function isSingleton() {
+    public function isSingleton()
+    {
         return true;
     }
 
     /**
      * Bootstrap plugin - called when osTicket initializes
      */
-    function bootstrap() {
+    public function bootstrap()
+    {
         // Get config from the REAL instance (has proper ID)
         $config = $this->getConfig();
 
@@ -60,7 +91,7 @@ class ApiEndpointsPlugin extends Plugin {
             'installed_version' => $config->get('installed_version')
         ];
 
-        // Version tracking and auto-update
+        // Upgrade work when a new version was installed
         $this->checkVersion();
 
         // Only register API routes if plugin is enabled
@@ -75,181 +106,75 @@ class ApiEndpointsPlugin extends Plugin {
 
 
     /**
-     * Inject Admin UI extensions (JavaScript for API Key form)
-     *
-     * Called during bootstrap() to inject JavaScript into API Key admin pages
-     */
-    function injectAdminUi() {
-        global $ost;
-
-        // Check if we're on the API Keys page
-        if (!isset($_SERVER['SCRIPT_NAME']) ||
-            !preg_match('#/scp/apikeys\.php#', $_SERVER['SCRIPT_NAME'])) {
-            return;
-        }
-
-        // Check if $ost is available
-        if (!$ost) {
-            return;
-        }
-
-        // Get API key data if editing existing key
-        $apiKeyId = isset($_REQUEST['id']) ? (int)$_REQUEST['id'] : 0;
-        $canUpdateTickets = '0';
-
-        if ($apiKeyId) {
-            // Secure: Cast to integer to prevent SQL injection
-            $sql = sprintf(
-                'SELECT can_update_tickets FROM %s WHERE id = %d',
-                API_KEY_TABLE,
-                (int)$apiKeyId
-            );
-            $result = db_query($sql);
-            if ($result && ($row = db_fetch_array($result))) {
-                $canUpdateTickets = $row['can_update_tickets'] ?? '0';
-            }
-        }
-
-        // Build JavaScript code
-        $pluginUrl = $this->getPluginUrl();
-        $jsCode = sprintf(
-            '<script>
-            console.log("API Endpoints Plugin: Injecting admin UI extension");
-            console.log("Plugin URL: %s");
-            console.log("Can Update Tickets Value: %s");
-            // Pass current value to JavaScript via hidden input
-            $(document).ready(function() {
-                $("<input type=\"hidden\" name=\"can_update_tickets_value\" value=\"%s\">").appendTo("form");
-            });
-            </script>
-            <script src="%sassets/admin-apikey-extension.js"></script>',
-            $pluginUrl,
-            $canUpdateTickets,
-            $canUpdateTickets,
-            $pluginUrl
-        );
-
-        // Inject into page header
-        $ost->addExtraHeader($jsCode);
-    }
-
-    /**
-     * Handle API Key form submission
-     *
-     * Saves can_update_tickets permission when API Key form is submitted
-     */
-    function handleApiKeyFormSubmission() {
-        // Check if this is an API Key form submission
-        if ($_SERVER['REQUEST_METHOD'] !== 'POST' ||
-            !isset($_SERVER['SCRIPT_NAME']) ||
-            !preg_match('#/scp/apikeys\.php#', $_SERVER['SCRIPT_NAME'])) {
-            return;
-        }
-
-        // Check if this is an add or update action
-        if (!isset($_POST['do']) || !in_array($_POST['do'], ['add', 'update'])) {
-            return;
-        }
-
-        // Get the can_update_tickets value from POST
-        $canUpdateTickets = isset($_POST['can_update_tickets']) ? 1 : 0;
-
-        // For add action, we need to wait until after the key is created
-        // We'll use a shutdown function to update it
-        if ($_POST['do'] === 'add') {
-            $plugin = $this;
-            register_shutdown_function(function() use ($canUpdateTickets, $plugin) {
-                $plugin->updateLatestApiKeyPermission($canUpdateTickets);
-            });
-        }
-        // For update action, we can update directly
-        else if ($_POST['do'] === 'update' && isset($_POST['id'])) {
-            $this->updateApiKeyPermission((int)$_POST['id'], $canUpdateTickets);
-        }
-    }
-
-    /**
-     * Update can_update_tickets permission for a specific API Key
-     *
-     * @param int $apiKeyId API Key ID
-     * @param int $canUpdate Permission value (0 or 1)
-     */
-    function updateApiKeyPermission($apiKeyId, $canUpdate) {
-        $sql = sprintf(
-            'UPDATE %s SET can_update_tickets = %d WHERE id = %d',
-            API_KEY_TABLE,
-            $canUpdate ? 1 : 0,
-            $apiKeyId
-        );
-
-        db_query($sql);
-    }
-
-    /**
-     * Update can_update_tickets permission for the latest created API Key
-     *
-     * @param int $canUpdate Permission value (0 or 1)
-     */
-    function updateLatestApiKeyPermission($canUpdate) {
-        // Get the latest API key ID
-        $sql = sprintf(
-            'SELECT id FROM %s ORDER BY id DESC LIMIT 1',
-            API_KEY_TABLE
-        );
-
-        $result = db_query($sql);
-        if ($result && ($row = db_fetch_array($result))) {
-            $this->updateApiKeyPermission($row['id'], $canUpdate);
-        }
-    }
-
-
-    /**
-     * Get plugin URL for assets
-     *
-     * @return string Plugin URL
-     */
-    function getPluginUrl() {
-        $pluginDir = basename(dirname(__FILE__));
-        return ROOT_PATH . 'include/plugins/' . $pluginDir . '/';
-    }
-
-    /**
      * Signal handler for API requests
      *
-     * Called when osTicket's API receives a request (both Standard and Wildcard APIs)
-     * The signal is sent with the dispatcher BEFORE routes are resolved,
-     * so we can add our own routes to handle extended parameters.
+     * osTicket's api/http.php sends the 'api' signal with its dispatcher
+     * before it resolves the URL. The plugin's routes go in front of the
+     * core routes, in the order ApiEndpointRoutes defines, so its ticket
+     * creation replaces core's POST /tickets.{xml|json|email}.
      *
-     * @param PatternFile $dispatcher API route dispatcher
+     * The signal runs for every API request, osTicket's own endpoints
+     * included. A failure here is logged and leaves the dispatcher as it
+     * was, so osTicket's routes keep working without the plugin's.
+     *
+     * @param Dispatcher $dispatcher API route dispatcher
      */
-    function onApiRequest($dispatcher) {
+    public function onApiRequest($dispatcher)
+    {
         // Check if plugin is enabled (from cached config)
         if (!self::$cached_config || !self::$cached_config['enabled']) {
             return;
         }
 
-        // Load ExtendedTicketApiController
-        require_once __DIR__ . '/controllers/ExtendedTicketApiController.php';
+        try {
+            require_once __DIR__ . '/lib/Controllers/ExtendedTicketApiController.php';
 
-        // Add our extended routes BEFORE the default routes
-        // Note: Dispatcher class has no prepend() method, so we use array_unshift()
+            $handlers = $this->createEndpointHandlers();
+            $routes = array_merge(
+                [url_post('^/tickets\.(?P<format>xml|json|email)$', [$this, 'handleTicketCreation'])],
+                ApiEndpointRoutes::build($handlers)
+            );
+            // The 405 answers for the other URLs go behind every other
+            // route, so a route of another plugin for the same URL with
+            // another method is still reached
+            $fallbacks = ApiEndpointRoutes::buildFallbacks($handlers);
+        } catch (Throwable $e) {
+            error_log(sprintf(
+                '[API-ENDPOINTS-ERROR] Routes not registered: %s: %s in %s:%d',
+                get_class($e),
+                $e->getMessage(),
+                $e->getFile(),
+                $e->getLine()
+            ));
+            return;
+        }
 
-        // Route 1: POST /tickets.json - Extended ticket creation
-        array_unshift($dispatcher->urls,
-            url_post("^/tickets\.(?P<format>xml|json|email)$",
-                array($this, 'handleTicketCreation')
-            )
-        );
+        // The dispatcher has no prepend(); insert the whole list at once to
+        // keep its order
+        array_splice($dispatcher->urls, 0, 0, $routes);
+        foreach ($fallbacks as $route) {
+            $dispatcher->urls[] = $route;
+        }
+    }
 
-        // Route 2: PATCH /tickets/{number}.json - Ticket update
-        array_unshift($dispatcher->urls,
-            url("^/tickets/(?P<number>[^/]+)\.(?P<format>json|xml)$",
-                array($this, 'handleTicketUpdate'),
-                false,  // $args
-                array('PATCH', 'PUT')  // $method
-            )
-        );
+    /**
+     * Handlers of the endpoint routes
+     *
+     * @return object
+     */
+    protected function createEndpointHandlers(): object
+    {
+        return new ApiEndpointHandlers();
+    }
+
+    /**
+     * Parser of the request body
+     *
+     * @return ApiRequestParser
+     */
+    protected function requestParser(): ApiRequestParser
+    {
+        return new ApiRequestParser();
     }
 
     /**
@@ -261,40 +186,62 @@ class ApiEndpointsPlugin extends Plugin {
      * neither create a ticket nor learn which departments or ticket numbers
      * exist from the validation errors.
      *
+     * Errors are answered by the plugin's error renderer in the format of
+     * the URL (plain text for .email); osTicket's own checks (API key,
+     * request body, core validation) report through the controller's
+     * exerr(), which throws into the same path. A created ticket is answered
+     * by osTicket's create() as before: 201 with the ticket number.
+     *
      * @param string $format Response format (json|xml|email)
      * @return mixed API response
      */
-    function handleTicketCreation($format) {
-        // Create controller instance (pass null as we'll use $_POST directly)
-        $controller = new ExtendedTicketApiController(null);
-
-        // Authenticate before anything else; exerr() ends the request with 401
-        if (!($key = $controller->requireApiKey()) || !$key->canCreateTickets()) {
-            return $controller->exerr(401, __('API key not authorized'));
-        }
-
-        // Validate and process extended parameters BEFORE ticket creation
+    public function handleTicketCreation($format)
+    {
         try {
-            // Parse JSON body if Content-Type is application/json
-            if (isset($_SERVER['CONTENT_TYPE']) &&
-                strpos($_SERVER['CONTENT_TYPE'], 'application/json') !== false) {
-                $body = file_get_contents('php://input');
-                $data = json_decode($body, true);
-                if ($data) {
-                    $_POST = array_merge($_POST, $data);
+            $controller = new ExtendedTicketApiController(null);
+
+            // Authenticate before anything else: 401 without a valid key,
+            // 403 for a key that may not create tickets
+            $key = $controller->requireCreatePermission($controller->requireApiKey());
+
+            // Parse the request body into $_POST. This route replaces
+            // osTicket's own ^/tickets\.(xml|json|email)$ route, so it must
+            // support the same body formats (JSON and XML); the parser applies
+            // osTicket's own fixup. php://input is read exactly once; create()
+            // below reads the parsed $_POST instead of parsing the body again.
+            //
+            // Not parsed here:
+            // - 'email': its raw body is consumed by the core create() path
+            //   (parent::create('email')), which must still read php://input.
+            // - form-encoded and multipart bodies: PHP has already put them in
+            //   $_POST. A form-encoded body that is JSON or XML is parsed
+            //   (see ApiRequestParser::isFormBody()); it replaces what PHP's
+            //   form parsing made of it.
+            //
+            // Core validation runs only after the plugin's checks below: the
+            // body still contains the plugin's own keys, which core would log
+            // as unexpected data, and core validation stores attachments.
+            $bodyParsed = false;
+            if (strcasecmp($format, 'email') !== 0) {
+                $parser = $this->requestParser();
+                if (!$parser->isFormBody($format)) {
+                    $_POST = $parser->parse($format, false);
+                    $bodyParsed = true;
                 }
             }
 
             // 1. Validate format parameter (if provided)
             if (isset($_POST['format'])) {
-                $format_param = $controller->validateFormat($_POST['format']);
+                $format_param = $controller->validateFormat($this->scalarPostValue('format'));
 
                 // Check if Markdown plugin is required and active
-                if ($format_param === 'markdown' &&
-                    self::$cached_config['require_markdown_plugin']) {
+                if (
+                    $format_param === 'markdown' &&
+                    self::$cached_config['require_markdown_plugin']
+                ) {
                     if (!$controller->isMarkdownPluginActive()) {
-                        throw new Exception(
-                            'Markdown Support plugin is required but not active', 400
+                        throw new ValidationException(
+                            'Markdown Support plugin is required but not active'
                         );
                     }
                 }
@@ -302,21 +249,36 @@ class ApiEndpointsPlugin extends Plugin {
 
             // 2. Validate departmentId parameter (if provided)
             if (isset($_POST['departmentId'])) {
-                $deptId = $controller->validateDepartmentId($_POST['departmentId']);
+                $deptId = $controller->validateDepartmentId($this->scalarPostValue('departmentId'));
                 // Map to 'deptId' for ExtendedTicketApiController::createTicket()
                 $_POST['deptId'] = $deptId;
-                // Remove original key to prevent osTicket core from flagging it
-                // as "Unexpected data received in API request"
                 unset($_POST['departmentId']);
             }
 
             // 3. Validate parentTicketNumber parameter (if provided)
-            // User provides the visible ticket NUMBER, we convert to internal ticket ID
-            // Note: Validation happens here, but parent-child relationship
-            // is set in ExtendedTicketApiController->createTicket() AFTER ticket creation
+            // The user provides the visible ticket NUMBER. We check the subticket
+            // permission and validate the parent here so an invalid parent fails
+            // fast, before the ticket is created. The NUMBER is left untouched in
+            // $_POST: ExtendedTicketApiController::createTicket() resolves it to the
+            // internal ticket ID once, after creation. Overwriting it with the
+            // resolved ID used to force a second, number-only lookup that fell back
+            // to an internal ticket ID (issue #19).
             if (isset($_POST['parentTicketNumber'])) {
-                $parentId = $controller->validateParentTicketId($_POST['parentTicketNumber']);
-                $_POST['parentTicketNumber'] = $parentId; // Store the resolved ID
+                $controller->requireSubticketPermissionForParent($key);
+                $controller->validateParentTicketId($this->scalarPostValue('parentTicketNumber'));
+            }
+
+            // 4. Run osTicket core's request validation on the core fields of a
+            // parsed body, as core's own create() does: it checks the request
+            // structure and cleans up and stores the attachments. The plugin's
+            // own keys are left out, because core does not know them.
+            if ($bodyParsed) {
+                $coreData = array_diff_key(
+                    $_POST,
+                    array_flip(ExtendedTicketApiController::PLUGIN_REQUEST_KEYS)
+                );
+                $controller->validate($coreData, $format, false);
+                $_POST = array_merge($_POST, $coreData);
             }
 
             // All validations passed - delegate to controller
@@ -326,108 +288,173 @@ class ApiEndpointsPlugin extends Plugin {
             // Skip API key validation in create() - we already validated it above
             $ticketController->setSkipApiKeyValidation(true);
 
-            $result = $ticketController->create($format);
-            return $result;
-
-        } catch (Exception $e) {
-            // Validation failed - return error response
-            Http::response(400, $e->getMessage(), 'text/plain');
-            return;
-        }
-    }
-
-    /**
-     * Handle ticket update with extended parameters
-     *
-     * Supports PATCH/PUT requests to update ticket properties that can't be set
-     * during creation due to osTicket's internal rules (e.g., departmentId)
-     *
-     * @param string $number Ticket number
-     * @param string $format Response format (json|xml)
-     * @return mixed API response
-     */
-    function handleTicketUpdate($number, $format) {
-        // Create controller instance
-        $controller = new ExtendedTicketApiController(null);
-
-        try {
-            // Parse JSON body
-            if (isset($_SERVER['CONTENT_TYPE']) &&
-                strpos($_SERVER['CONTENT_TYPE'], 'application/json') !== false) {
-                $body = file_get_contents('php://input');
-                $data = json_decode($body, true);
-                if (!$data) {
-                    throw new Exception('Invalid JSON body', 400);
-                }
-            } elseif ($_POST) {
-                $data = $_POST;
-            } else {
-                throw new Exception('No data provided', 400);
+            return $ticketController->create($format);
+        } catch (Throwable $e) {
+            [$code, $message] = ApiBootstrap::publicError($e);
+            // Client errors of the validation step are answered with 400, as
+            // before; a missing key, a missing permission and an unsupported
+            // body format keep their status
+            if ($code < 500 && !in_array($code, self::CREATE_KEPT_CLIENT_STATUSES, true)) {
+                $code = 400;
             }
-
-            // Delegate to controller - handles validation and update logic
-            $ticket = $controller->update($number, $data);
-
-            // Return success with ticket number
-            Http::response(200, $ticket->getNumber(), 'text/plain');
-
-        } catch (Exception $e) {
-            // Update failed - return appropriate error response
-            $code = $e->getCode() ?: 400;
-            if ($code == 401) {
-                Http::response(401, $e->getMessage(), 'text/plain');
-            } elseif ($code == 404) {
-                Http::response(404, $e->getMessage(), 'text/plain');
-            } else {
-                Http::response(400, $e->getMessage(), 'text/plain');
-            }
-            return;
+            ApiBootstrap::sendErrorResponse($code, $message, $format);
         }
     }
 
     /**
-     * Check plugin version and perform updates if needed
-     */
-    function checkVersion() {
-        $plugin_file = INCLUDE_DIR . 'plugins/' . basename(dirname(__FILE__)) . '/plugin.php';
-
-        if (!file_exists($plugin_file)) {
-            return;
-        }
-
-        $plugin_info = include($plugin_file);
-        $current_version = $plugin_info['version'];
-        $installed_version = $this->getConfig()->get('installed_version');
-
-        if (!$installed_version || version_compare($installed_version, $current_version, '<')) {
-            $this->performUpdate($installed_version, $current_version);
-        }
-    }
-
-    /**
-     * Perform plugin update
+     * A request value that must be a number or a string
      *
-     * @param string $from_version Old version
-     * @param string $to_version New version
+     * An array, an object, a boolean or a float would end in a TypeError of
+     * the validators and so in a 500 for what is a bad request.
+     *
+     * @return int|string
+     * @throws ValidationException
      */
-    function performUpdate($from_version, $to_version) {
+    private function scalarPostValue(string $name)
+    {
+        $value = $_POST[$name];
+        if (!is_int($value) && !is_string($value)) {
+            throw new ValidationException(sprintf("Invalid value for parameter '%s'", $name));
+        }
+
+        return $value;
+    }
+
+    /**
+     * Run the upgrade work once per installed version
+     *
+     * The stored version only advances when the database columns are in
+     * place. A failed upgrade is retried, but not on every request (every
+     * osTicket request runs bootstrap(), staff panel and cron included): the
+     * time of the failure is stored and the next attempt waits for
+     * UPGRADE_RETRY_SECONDS.
+     *
+     * This runs from bootstrap(), with the instance config, and not from
+     * osTicket's upgrade() hook: core's Plugin::__onload() advances the
+     * plugin's stored version on the base Plugin model before the plugin
+     * class is loaded, so upgrade() cannot tell an upgrade from a normal
+     * request.
+     */
+    public function checkVersion()
+    {
+        $current_version = $this->getPackagedVersion();
+        if (!$current_version) {
+            return;
+        }
+
+        $config = $this->getConfig();
+        $installed_version = $config->get('installed_version');
+        if ($installed_version && version_compare($installed_version, $current_version, '>=')) {
+            return;
+        }
+
+        $failed_at = (int)$config->get('upgrade_failed_at');
+        if ($failed_at && $this->now() - $failed_at < self::UPGRADE_RETRY_SECONDS) {
+            return;
+        }
+
         $errors = array();
-
-        // Extend API Key table (adds missing columns if needed)
-        $this->extendApiKeyTable($errors);
-
-        // Re-deploy API files on update (ensures latest version)
-        $this->deployApiFiles($errors);
-
-        // Save new version
-        $this->getConfig()->set('installed_version', $to_version);
+        if ($this->performUpdate($errors)) {
+            $config->set('installed_version', $current_version);
+            if ($failed_at) {
+                $config->set('upgrade_failed_at', '');
+            }
+        } else {
+            $config->set('upgrade_failed_at', (string)$this->now());
+            error_log('[API Endpoints] Upgrade to ' . $current_version . ' failed, retried in '
+                . self::UPGRADE_RETRY_SECONDS . ' seconds: ' . implode('; ', $errors));
+        }
     }
 
     /**
-     * Called when plugin is enabled in admin panel
+     * Current time (replaceable in tests)
+     *
+     * @return int
      */
-    function enable() {
-        error_log('[API Endpoints] Plugin enable() called');
+    protected function now(): int
+    {
+        return time();
+    }
+
+    /**
+     * Version of the installed plugin files
+     *
+     * osTicket has already read plugin.php for the plugin's info; it is
+     * not read again here.
+     *
+     * @return string|null
+     */
+    protected function getPackagedVersion()
+    {
+        $info = (isset($this->info) && is_array($this->info)) ? $this->info : array();
+        if (
+            empty($info['version'])
+                && class_exists('PluginManager')
+                && method_exists('PluginManager', 'getInfoForPath')
+        ) {
+            $info = PluginManager::getInfoForPath(__DIR__) ?: array();
+        }
+
+        return !empty($info['version']) ? (string)$info['version'] : null;
+    }
+
+    /**
+     * Upgrade work: database columns and removal of old /api/ files
+     *
+     * Only the columns decide whether the upgrade succeeded. Files of older
+     * versions that cannot be removed do no harm (left-over scripts answer
+     * 404 with a pointer to the new URLs); they are logged for removal by
+     * hand instead of being retried.
+     *
+     * @param array $errors Error messages (by reference)
+     * @return bool True when the database columns are in place
+     */
+    public function performUpdate(&$errors)
+    {
+        $columns = $this->extendApiKeyTable($errors);
+        $this->removeLegacyApiFiles();
+
+        return $columns;
+    }
+
+    /**
+     * Remove the endpoint scripts and rewrite rules older versions wrote
+     * into osTicket's /api/ directory
+     *
+     * What cannot be removed is logged, so an admin can remove it by hand.
+     *
+     * @return bool True when nothing of them is left
+     */
+    public function removeLegacyApiFiles()
+    {
+        $errors = array();
+        if ((new LegacyApiCleanup($this->legacyApiDir()))->run($errors)) {
+            return true;
+        }
+
+        error_log('[API Endpoints] Remove by hand (not used any more): '
+            . implode('; ', $errors));
+        return false;
+    }
+
+    /**
+     * osTicket's api directory
+     *
+     * @return string
+     */
+    protected function legacyApiDir(): string
+    {
+        return INCLUDE_DIR . '../api/';
+    }
+
+    /**
+     * Called by osTicket when the plugin is installed
+     *
+     * osTicket does not call it again on a disable/enable toggle or when
+     * the plugin files are replaced; checkVersion() covers upgrades.
+     */
+    public function enable()
+    {
         $errors = array();
 
         // Auto-create instance for singleton plugin
@@ -443,27 +470,13 @@ class ApiEndpointsPlugin extends Plugin {
             }
         }
 
-        // IMPORTANT: Clean up any leftover files from previous installations
-        // This is necessary because osTicket does NOT call uninstall hooks when deleting plugins
-        // It only removes DB entries, leaving files behind
-        error_log('[API Endpoints] Cleaning up old installation files (if any)...');
-        $this->performCleanup();
-
         // Extend API Key table with new permissions
         $this->extendApiKeyTable($errors);
 
-        // Deploy API file to /api/
-        $this->deployApiFiles($errors);
+        // osTicket removes a deleted plugin from the database only; an older
+        // version's files in /api/ may still be there
+        $this->removeLegacyApiFiles();
 
-        // Get current version from plugin.php
-        $plugin_file = INCLUDE_DIR . 'plugins/' . basename(dirname(__FILE__)) . '/plugin.php';
-
-        if (file_exists($plugin_file)) {
-            $plugin_info = include($plugin_file);
-            $this->getConfig()->set('installed_version', $plugin_info['version']);
-        }
-
-        error_log('[API Endpoints] Plugin enabled successfully');
         return empty($errors) ? true : $errors;
     }
 
@@ -476,7 +489,8 @@ class ApiEndpointsPlugin extends Plugin {
      * @param array $errors Error messages array (by reference)
      * @return bool True on success
      */
-    private function addColumnIfNotExists($columnName, $columnDefinition, $afterColumn = null, &$errors = array()) {
+    private function addColumnIfNotExists($columnName, $columnDefinition, $afterColumn = null, &$errors = array())
+    {
         $table = API_KEY_TABLE;
 
         // Secure: Escape column name for LIKE query
@@ -486,7 +500,8 @@ class ApiEndpointsPlugin extends Plugin {
 
         if (!$result || db_num_rows($result) == 0) {
             // Column doesn't exist, add it
-            $alterSql = sprintf("ALTER TABLE `%s` ADD COLUMN `%s` %s",
+            $alterSql = sprintf(
+                "ALTER TABLE `%s` ADD COLUMN `%s` %s",
                 $table,
                 $columnName,  // Column name in backticks for safety
                 $columnDefinition
@@ -511,464 +526,26 @@ class ApiEndpointsPlugin extends Plugin {
      * @param array $errors Error messages array (by reference)
      * @return bool True on success
      */
-    function extendApiKeyTable(&$errors) {
+    public function extendApiKeyTable(&$errors)
+    {
         $success = true;
 
-        // Define columns to add with their definitions and position
-        $columns = array(
-            array(
-                'name' => 'can_update_tickets',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_create_tickets'
-            ),
-            array(
-                'name' => 'can_read_tickets',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_update_tickets'
-            ),
-            array(
-                'name' => 'can_search_tickets',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_read_tickets'
-            ),
-            array(
-                'name' => 'can_delete_tickets',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_search_tickets'
-            ),
-            array(
-                'name' => 'can_read_stats',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_delete_tickets'
-            ),
-            array(
-                'name' => 'can_manage_subtickets',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_read_stats'
-            ),
-            array(
-                'name' => 'can_reply_tickets',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_manage_subtickets'
-            ),
-            array(
-                'name' => 'can_create_tasks',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_reply_tickets'
-            ),
-            array(
-                'name' => 'can_update_tasks',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_create_tasks'
-            ),
-            array(
-                'name' => 'can_read_tasks',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_update_tasks'
-            ),
-            array(
-                'name' => 'can_search_tasks',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_read_tasks'
-            ),
-            array(
-                'name' => 'can_delete_tasks',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_search_tasks'
-            ),
-            array(
-                'name' => 'can_read_kb',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_delete_tasks'
-            ),
-            array(
-                'name' => 'can_write_kb',
-                'definition' => 'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
-                'after' => 'can_read_kb'
-            )
-        );
-
-        // Add each column using helper method
-        foreach ($columns as $column) {
-            if (!$this->addColumnIfNotExists(
-                $column['name'],
-                $column['definition'],
-                $column['after'],
-                $errors
-            )) {
+        // One column per permission of the plugin, each after the previous
+        // one, so the table keeps the order of the Permission enum
+        foreach (Permission::pluginColumns() as $permission) {
+            if (
+                !$this->addColumnIfNotExists(
+                    $permission->value,
+                    'TINYINT(1) UNSIGNED NOT NULL DEFAULT 0',
+                    $permission->previous()->value,
+                    $errors
+                )
+            ) {
                 $success = false;
             }
         }
 
         return $success;
-    }
-
-    /**
-     * Helper: Remove column from API key table if it exists
-     *
-     * @param string $columnName Column name to remove
-     * @return bool True on success
-     */
-    private function removeColumnIfExists($columnName) {
-        $table = API_KEY_TABLE;
-
-        // Secure: Escape column name for LIKE query
-        $escapedColumnName = db_real_escape($columnName);
-        $sql = sprintf("SHOW COLUMNS FROM `%s` LIKE '%s'", $table, $escapedColumnName);
-        $result = db_query($sql);
-
-        if ($result && db_num_rows($result) > 0) {
-            // Column exists, remove it
-            error_log('[API Endpoints] Removing column: ' . $columnName);
-            $sql = sprintf("ALTER TABLE `%s` DROP COLUMN `%s`", $table, $columnName);
-            if (!db_query($sql)) {
-                error_log('[API Endpoints] FAILED to remove column: ' . $columnName);
-                return false;
-            }
-            error_log('[API Endpoints] Successfully removed column: ' . $columnName);
-        } else {
-            error_log('[API Endpoints] Column does not exist (already removed?): ' . $columnName);
-        }
-
-        return true;
-    }
-
-    /**
-     * Remove extended columns from API Key table
-     *
-     * @return bool True on success
-     */
-    function removeApiKeyTableExtensions() {
-        error_log('[API Endpoints] Removing database columns from api_key table...');
-        $success = true;
-        $removed_count = 0;
-        $failed_count = 0;
-
-        // List of columns to remove (in reverse order of adding)
-        $columnsToRemove = array(
-            'can_write_kb',
-            'can_read_kb',
-            'can_delete_tasks',
-            'can_search_tasks',
-            'can_read_tasks',
-            'can_update_tasks',
-            'can_create_tasks',
-            'can_reply_tickets',
-            'can_manage_subtickets',
-            'can_read_stats',
-            'can_delete_tickets',
-            'can_search_tickets',
-            'can_read_tickets',
-            'can_update_tickets'
-        );
-
-        // Remove each column using helper method
-        foreach ($columnsToRemove as $columnName) {
-            if ($this->removeColumnIfExists($columnName)) {
-                $removed_count++;
-            } else {
-                $failed_count++;
-                $success = false;
-            }
-        }
-
-        error_log(sprintf('[API Endpoints] Database cleanup: %d columns removed, %d failed', $removed_count, $failed_count));
-
-        return $success;
-    }
-
-    /**
-     * Deploy API files to /api/ directory (DYNAMIC)
-     *
-     * Scans plugin's api/ directory and deploys all *.php files automatically.
-     * No need to manually add new endpoints to this method!
-     *
-     * @param array $errors Error messages array (by reference)
-     * @return bool True on success
-     */
-    function deployApiFiles(&$errors) {
-        $success = true;
-
-        // Get plugin's api/ directory
-        $source_dir = __DIR__ . '/api/';
-        $target_dir = INCLUDE_DIR . '../api/';
-
-        // Check if source directory exists
-        if (!is_dir($source_dir)) {
-            $errors[] = 'Plugin API directory not found: ' . $source_dir;
-            return false;
-        }
-
-        // Scan for all PHP files in plugin's api/ directory
-        $api_files = glob($source_dir . '*.php');
-
-        if (empty($api_files)) {
-            $errors[] = 'No API files found in plugin directory: ' . $source_dir;
-            return false;
-        }
-
-        // Deploy each file
-        foreach ($api_files as $source_file) {
-            $filename = basename($source_file);
-            $target_file = $target_dir . $filename;
-
-            if (!copy($source_file, $target_file)) {
-                $errors[] = sprintf('Failed to deploy %s to /api/', $filename);
-                $success = false;
-            }
-        }
-
-        // Add .htaccess rules for all deployed files
-        $this->addHtaccessRule($errors);
-
-        return $success;
-    }
-
-    /**
-     * Add rewrite rules to /api/.htaccess (STATIC TEMPLATE)
-     *
-     * Reads htaccess.template from plugin directory and inserts the rules
-     * into /api/.htaccess. This is more stable than dynamically generating rules.
-     *
-     * Template file: include/plugins/api-endpoints/htaccess.template
-     * Target file: api/.htaccess
-     *
-     * @param array $errors Error messages array (by reference)
-     * @return bool True on success
-     */
-    function addHtaccessRule(&$errors) {
-        $htaccess_file = INCLUDE_DIR . '../api/.htaccess';
-        $template_file = __DIR__ . '/htaccess.template';
-
-        // Check if .htaccess exists
-        if (!file_exists($htaccess_file)) {
-            $errors[] = 'Warning: .htaccess not found in /api/ - you may need to add rewrite rules manually';
-            return false;
-        }
-
-        // Check if template exists
-        if (!file_exists($template_file)) {
-            $errors[] = 'Warning: htaccess.template not found in plugin directory';
-            return false;
-        }
-
-        // Read current .htaccess
-        $content = file_get_contents($htaccess_file);
-
-        // Read template
-        $template_rules = file_get_contents($template_file);
-
-        // Check if rules are already present (look for marker comment)
-        if (strpos($content, 'API Endpoints Plugin - Apache Rewrite Rules') !== false) {
-            // Rules already exist - REMOVE them first, then insert fresh copy
-            // This ensures updates to htaccess.template are always applied
-            error_log('[API Endpoints] Replacing existing .htaccess rules with updated template');
-            $this->removeHtaccessRule();
-
-            // Re-read .htaccess after removal
-            $content = file_get_contents($htaccess_file);
-        }
-
-        // Find insertion point (after wildcard rule, before default osTicket rule)
-        $wildcard_pos = strpos($content, 'RewriteRule ^wildcard/');
-        $insert_pos = false;
-
-        if ($wildcard_pos !== false) {
-            // Insert after wildcard rule (find end of line)
-            $insert_pos = strpos($content, "\n", $wildcard_pos) + 1;
-        } else {
-            // Fallback: Look for default API rule comment
-            $default_comment_pos = strpos($content, '# Default API endpoint');
-            if ($default_comment_pos !== false) {
-                $insert_pos = $default_comment_pos;
-            } else {
-                // Fallback: Insert before </IfModule>
-                $ifmodule_pos = strpos($content, '</IfModule>');
-                if ($ifmodule_pos !== false) {
-                    $insert_pos = $ifmodule_pos;
-                }
-            }
-        }
-
-        if ($insert_pos === false) {
-            $errors[] = 'Warning: Could not find insertion point in .htaccess';
-            return false;
-        }
-
-        // Insert template rules
-        $content = substr_replace($content, "\n" . $template_rules . "\n", $insert_pos, 0);
-
-        // Write back to file
-        if (!file_put_contents($htaccess_file, $content)) {
-            $errors[] = 'Failed to update .htaccess - you may need to add rewrite rules manually';
-            return false;
-        }
-
-        return true;
-    }
-
-    /**
-     * Remove rewrite rules from /api/.htaccess (STATIC TEMPLATE)
-     *
-     * Removes the entire template block from .htaccess by finding the marker comment.
-     * Works even after plugin directory is deleted!
-     *
-     * @return bool True on success
-     */
-    function removeHtaccessRule() {
-        $htaccess_file = INCLUDE_DIR . '../api/.htaccess';
-
-        if (!file_exists($htaccess_file)) {
-            error_log('[API Endpoints] .htaccess not found: ' . $htaccess_file);
-            return true; // Nothing to clean
-        }
-
-        $content = file_get_contents($htaccess_file);
-        if ($content === false) {
-            error_log('[API Endpoints] FAILED to read .htaccess: ' . $htaccess_file);
-            return false;
-        }
-
-        // Find start of our template block (marker comment)
-        $marker = '# =============================================================================';
-        $start_pos = strpos($content, $marker . "\n# API Endpoints Plugin - Apache Rewrite Rules");
-
-        if ($start_pos === false) {
-            error_log('[API Endpoints] No .htaccess rules found to remove (marker not found)');
-            return true; // Nothing to remove
-        }
-
-        // Find end of template block. Since 2.8.0 the template ends with an
-        // explicit end marker. Older blocks end with the subticket unlink rule;
-        // their later rules (tasks) are removed as leftovers below.
-        $search_start = $start_pos;
-        $end_marker = '# End of API Endpoints Plugin rules';
-        $end_pos = strpos($content, $end_marker, $search_start);
-        if ($end_pos === false) {
-            $end_marker = 'RewriteRule ^tickets-subtickets-unlink\.php/ - [L]';
-            $end_pos = strpos($content, $end_marker, $search_start);
-        }
-
-        if ($end_pos === false) {
-            // Fallback: look for any RewriteRule pattern and find the last one in our block
-            error_log('[API Endpoints] Could not find end marker, using fallback pattern');
-            // Find all RewriteRule lines after start_pos until we hit a non-tickets rule
-            preg_match('/RewriteRule \^tickets-[^\n]+\n(?!\s*RewriteRule \^tickets-)/',
-                       substr($content, $start_pos), $matches, PREG_OFFSET_CAPTURE);
-            if (!empty($matches)) {
-                $end_pos = $start_pos + $matches[0][1] + strlen($matches[0][0]);
-            } else {
-                error_log('[API Endpoints] Could not determine end of template block');
-                return false;
-            }
-        } else {
-            // Move past the end marker line
-            $end_pos = strpos($content, "\n", $end_pos) + 1;
-        }
-
-        // Remove the entire block (including leading newline)
-        $content = substr_replace($content, '', $start_pos, $end_pos - $start_pos);
-
-        // Remove leftovers of older blocks whose end was detected too early
-        $content = self::stripLeftoverRules($content, __DIR__ . '/htaccess.template');
-
-        // Write back
-        $result = file_put_contents($htaccess_file, $content);
-        if ($result === false) {
-            error_log('[API Endpoints] FAILED to write .htaccess: ' . $htaccess_file . ' (check permissions)');
-            return false;
-        }
-
-        error_log('[API Endpoints] Removed .htaccess template block');
-        return true;
-    }
-
-    /**
-     * Remove plugin rules left outside the template block
-     *
-     * Up to 2.7.0 the block removal stopped at the subticket unlink rule,
-     * so every update left the rules after it (tasks) behind. This removes
-     * pass-through rules for the plugin's own endpoint files
-     * (tickets-*.php, kb-*.php) and comment lines that appear verbatim in
-     * the template. osTicket's own rules are never touched.
-     *
-     * @param string $content .htaccess content without the template block
-     * @param string $templateFile Path of htaccess.template
-     * @return string Cleaned content
-     */
-    static function stripLeftoverRules($content, $templateFile) {
-        $comments = array();
-        if (is_readable($templateFile)) {
-            foreach (preg_split('/\R/', (string)file_get_contents($templateFile)) as $line) {
-                $line = trim($line);
-                // Only specific comments: skip "#", separator and empty lines
-                if (strlen($line) > 12 && $line[0] === '#' && strpos($line, '=====') === false) {
-                    $comments[$line] = true;
-                }
-            }
-        }
-
-        $kept = array();
-        foreach (preg_split('/\R/', $content) as $line) {
-            $trimmed = trim($line);
-            if (preg_match('#^RewriteRule \^(tickets|kb)-[a-z-]+\\\\\.php(/|\.\*\$) - \[L\]$#', $trimmed)) {
-                continue;
-            }
-            if (isset($comments[$trimmed])) {
-                continue;
-            }
-            $kept[] = $line;
-        }
-
-        return preg_replace("/\n{3,}/", "\n\n", implode("\n", $kept));
-    }
-
-    /**
-     * Remove deployed API files from /api/ directory (DYNAMIC)
-     *
-     * Scans /api/ directory for files deployed by this plugin and removes them.
-     * Works even after plugin directory is deleted!
-     *
-     * @return bool True on success
-     */
-    function removeApiFiles() {
-        // Remove .htaccess rules first
-        $this->removeHtaccessRule();
-
-        // Scan /api/ directory for our deployed files (tickets-*.php pattern)
-        $target_dir = INCLUDE_DIR . '../api/';
-
-        // Check if target directory exists
-        if (!is_dir($target_dir)) {
-            error_log('[API Endpoints] Target directory does not exist: ' . $target_dir);
-            return false;
-        }
-
-        $deployed_files = glob($target_dir . 'tickets-*.php');
-
-        if (empty($deployed_files)) {
-            error_log('[API Endpoints] No tickets-*.php files found in: ' . $target_dir);
-            return true; // No files to remove
-        }
-
-        // Remove each deployed file
-        $removed_count = 0;
-        $failed_count = 0;
-        foreach ($deployed_files as $target_file) {
-            if (file_exists($target_file)) {
-                if (unlink($target_file)) {
-                    $removed_count++;
-                    error_log('[API Endpoints] Removed: ' . basename($target_file));
-                } else {
-                    $failed_count++;
-                    error_log('[API Endpoints] FAILED to remove: ' . $target_file . ' (check permissions)');
-                }
-            }
-        }
-
-        error_log(sprintf('[API Endpoints] Cleanup complete: %d removed, %d failed', $removed_count, $failed_count));
-
-        return ($failed_count === 0);
     }
 
     /**
@@ -977,27 +554,9 @@ class ApiEndpointsPlugin extends Plugin {
      * Note: We don't remove files here because the plugin might be temporarily disabled
      * for testing purposes. Files and database columns remain intact.
      */
-    function disable() {
+    public function disable()
+    {
         // Do nothing - plugin can be re-enabled without losing configuration
         return true;
-    }
-
-    /**
-     * Perform cleanup operations
-     *
-     * Called from enable() to clean up leftover files from previous installations.
-     *
-     * NOTE: osTicket does NOT call uninstall/disable hooks when deleting plugins!
-     * It only removes database entries, leaving files behind. Therefore we clean up
-     * old files during enable() before deploying new ones.
-     */
-    private function performCleanup() {
-        // Remove deployed API files and .htaccess rules (if any exist)
-        if (!$this->removeApiFiles()) {
-            error_log('[API Endpoints] WARNING: File removal had errors (check permissions)');
-        }
-
-        // Do NOT remove database columns here - they should persist across reinstalls
-        // Database columns are only removed if user manually uninstalls AND cleans up
     }
 }

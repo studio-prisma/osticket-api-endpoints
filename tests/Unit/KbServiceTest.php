@@ -1,5 +1,10 @@
 <?php
 
+declare(strict_types=1);
+
+use ApiEndpoints\Exceptions\ValidationException;
+use ApiEndpoints\Services\KbService;
+use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -9,8 +14,9 @@ require_once __DIR__ . '/../../lib/Services/KbService.php';
  * Pure parts of the knowledge base service: slug rules from the root
  * .htaccess, slug format, ids and visibility values.
  */
-class KbServiceTest extends TestCase {
-
+#[CoversClass(KbService::class)]
+class KbServiceTest extends TestCase
+{
     private const HTACCESS = <<<'HT'
 RewriteEngine On
 
@@ -30,7 +36,8 @@ RewriteRule ^kb/doppelt$ kb/faq.php?id=75 [QSA,L]
 RewriteRule ^kb/Gross$ kb/faq.php?id=13 [QSA,L]
 HT;
 
-    public function testParsesSlugRules(): void {
+    public function testParsesSlugRules(): void
+    {
         $this->assertSame([
             75 => 'subunternehmer',
             56 => 'wordpress-bilder-hochladen',
@@ -38,11 +45,13 @@ HT;
         ], KbService::parseSlugRules(self::HTACCESS));
     }
 
-    public function testParsesNothingFromEmptyFile(): void {
+    public function testParsesNothingFromEmptyFile(): void
+    {
         $this->assertSame([], KbService::parseSlugRules(''));
     }
 
-    public function testReadsSlugsFromFile(): void {
+    public function testReadsSlugsFromFile(): void
+    {
         $path = tempnam(sys_get_temp_dir(), 'kb');
         file_put_contents($path, self::HTACCESS);
         try {
@@ -53,12 +62,14 @@ HT;
         }
     }
 
-    public function testMissingFileMeansNoSlugs(): void {
+    public function testMissingFileMeansNoSlugs(): void
+    {
         $service = new KbService(sys_get_temp_dir() . '/does-not-exist-' . uniqid() . '/.htaccess');
         $this->assertSame([], $service->slugs());
     }
 
-    public static function slugs(): array {
+    public static function slugs(): array
+    {
         return [
             ['avv', true],
             ['wordpress-bilder-hochladen', true],
@@ -77,26 +88,42 @@ HT;
     }
 
     #[DataProvider('slugs')]
-    public function testSlugFormat(string $slug, bool $valid): void {
+    public function testSlugFormat(string $slug, bool $valid): void
+    {
         $this->assertSame($valid, KbService::isValidSlug($slug));
     }
 
-    public static function invalidIds(): array {
-        return [[''], ['0'], ['-1'], ['1.5'], ['abc'], ['1 OR 1=1'], ['12345678901']];
+    public static function invalidIds(): array
+    {
+        return [[''], ['0'], ['-1'], ['1.5'], ['abc'], ['1 OR 1=1'], ['12345678901'], [['77']], [77.0], [true], [null]];
     }
 
     #[DataProvider('invalidIds')]
-    public function testRejectsInvalidIds(string $id): void {
-        $this->expectException(Exception::class);
-        $this->expectExceptionCode(400);
+    public function testRejectsInvalidIds(mixed $id): void
+    {
+        $this->expectException(ValidationException::class);
         (new KbService())->parseId($id, 'article');
     }
 
-    public function testAcceptsPositiveIds(): void {
+    public function testAcceptsPositiveIds(): void
+    {
         $this->assertSame(77, (new KbService())->parseId(' 77 ', 'article'));
     }
 
-    public function testVisibilityValues(): void {
+    #[DataProvider('searchParameters')]
+    public function testSearchRejectsArrays(string $name): void
+    {
+        $this->expectException(ValidationException::class);
+        (new KbService())->searchArticles([$name => ['a']]);
+    }
+
+    public static function searchParameters(): array
+    {
+        return [['query'], ['categoryId'], ['visibility'], ['slug'], ['limit'], ['offset']];
+    }
+
+    public function testVisibilityValues(): void
+    {
         $service = new KbService();
         $this->assertSame(0, $service->visibility('internal'));
         $this->assertSame(1, $service->visibility('public'));
@@ -105,14 +132,15 @@ HT;
         $this->assertSame('internal', $service->visibilityName(9));
     }
 
-    public static function invalidVisibility(): array {
+    public static function invalidVisibility(): array
+    {
         return [['Public'], ['private'], [''], [1], [null], [true]];
     }
 
     #[DataProvider('invalidVisibility')]
-    public function testRejectsUnknownVisibility(mixed $value): void {
-        $this->expectException(Exception::class);
-        $this->expectExceptionCode(400);
+    public function testRejectsUnknownVisibility(mixed $value): void
+    {
+        $this->expectException(ValidationException::class);
         (new KbService())->visibility($value);
     }
 }

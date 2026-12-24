@@ -1,4 +1,5 @@
 <?php
+
 /**
  * Knowledge Base Service
  *
@@ -16,6 +17,17 @@
  */
 
 declare(strict_types=1);
+
+namespace ApiEndpoints\Services;
+
+require_once __DIR__ . '/../Exceptions.php';
+
+use ApiEndpoints\Exceptions\ApiException;
+use ApiEndpoints\Exceptions\NotFoundException;
+use ApiEndpoints\Exceptions\ValidationException;
+use Category;
+use FAQ;
+use Q;
 
 class KbService
 {
@@ -43,6 +55,9 @@ class KbService
     /** Deepest category nesting the parent check walks */
     private const MAX_CATEGORY_DEPTH = 20;
 
+    /** Search parameters; each takes a single value */
+    private const SEARCH_PARAMETERS = ['query', 'categoryId', 'visibility', 'slug', 'limit', 'offset'];
+
     /** API name => osTicket value (faq.ispublished, faq_category.ispublic) */
     public const VISIBILITY = [
         'internal' => 0,
@@ -67,6 +82,8 @@ class KbService
 
     /**
      * All categories with parent, visibility and article count
+     *
+     * @return array<string, mixed>
      */
     public function listCategories(): array
     {
@@ -86,7 +103,9 @@ class KbService
     /**
      * Create a category (internal unless visibility says otherwise)
      *
-     * @throws Exception 400 invalid input
+     * @param array<string|int, mixed> $data
+     * @return array<string, mixed>
+     * @throws ValidationException Invalid input
      */
     public function createCategory(array $data): array
     {
@@ -102,7 +121,7 @@ class KbService
         $category = Category::create();
         $errors = [];
         if (!$category->update($vars, $errors)) {
-            throw new Exception($this->errorMessage($errors, 'Unable to create the category'), 400);
+            throw new ValidationException($this->errorMessage($errors, 'Unable to create the category'));
         }
 
         return $this->buildCategoryResponse($this->lookupCategory((int)$category->getId()));
@@ -111,7 +130,9 @@ class KbService
     /**
      * Change a category; fields left out keep their value
      *
-     * @throws Exception 400 invalid input, 404 unknown category
+     * @param array<string|int, mixed> $data
+     * @return array<string, mixed>
+     * @throws ApiException 400 invalid input, 404 unknown category
      */
     public function updateCategory(string $id, array $data): array
     {
@@ -139,24 +160,27 @@ class KbService
 
         $errors = [];
         if (!$category->update($vars, $errors)) {
-            throw new Exception($this->errorMessage($errors, 'Unable to update the category'), 400);
+            throw new ValidationException($this->errorMessage($errors, 'Unable to update the category'));
         }
 
         return $this->buildCategoryResponse($this->lookupCategory($categoryId));
     }
 
     /**
-     * @throws Exception 404
+     * @throws NotFoundException
      */
     public function lookupCategory(int $id): Category
     {
         $category = Category::lookup($id);
         if (!$category) {
-            throw new Exception('Category not found', 404);
+            throw new NotFoundException('Category not found');
         }
         return $category;
     }
 
+    /**
+     * @return array<string, mixed>
+     */
     public function buildCategoryResponse(Category $category): array
     {
         $parentId = (int)$category->category_pid ?: null;
@@ -186,16 +210,24 @@ class KbService
      *
      * Filters: query (title and answer), categoryId, visibility, slug.
      *
-     * @throws Exception 400 invalid filter
+     * @param array<string|int, mixed> $params
+     * @return array<string, mixed>
+     * @throws ValidationException Invalid filter
      */
     public function searchArticles(array $params): array
     {
+        foreach (self::SEARCH_PARAMETERS as $name) {
+            if (isset($params[$name]) && !is_scalar($params[$name])) {
+                throw new ValidationException("Invalid value for parameter '$name'");
+            }
+        }
+
         $articles = FAQ::objects();
 
         $query = trim((string)($params['query'] ?? ''));
         if ($query !== '') {
             if (mb_strlen($query) > self::QUERY_MAX_LENGTH) {
-                throw new Exception('query is too long (max ' . self::QUERY_MAX_LENGTH . ' characters)', 400);
+                throw new ValidationException('query is too long (max ' . self::QUERY_MAX_LENGTH . ' characters)');
             }
             $articles = $articles->filter(Q::any([
                 'question__contains' => $query,
@@ -204,7 +236,7 @@ class KbService
         }
 
         if (isset($params['categoryId']) && $params['categoryId'] !== '') {
-            $articles = $articles->filter(['category_id' => $this->parseId((string)$params['categoryId'], 'categoryId')]);
+            $articles = $articles->filter(['category_id' => $this->parseId($params['categoryId'], 'categoryId')]);
         }
 
         if (isset($params['visibility']) && $params['visibility'] !== '') {
@@ -214,7 +246,7 @@ class KbService
         if (isset($params['slug']) && $params['slug'] !== '') {
             $slug = (string)$params['slug'];
             if (!self::isValidSlug($slug)) {
-                throw new Exception('Invalid slug: use a-z, 0-9 and hyphens', 400);
+                throw new ValidationException('Invalid slug: use a-z, 0-9 and hyphens');
             }
             $id = array_search($slug, $this->slugs(), true);
             $articles = $articles->filter(['faq_id' => $id === false ? 0 : (int)$id]);
@@ -242,7 +274,8 @@ class KbService
     /**
      * One article with answer, notes and help topics
      *
-     * @throws Exception 400 malformed id, 404 unknown article
+     * @return array<string, mixed>
+     * @throws ApiException 400 malformed id, 404 unknown article
      */
     public function getArticle(string $id): array
     {
@@ -252,11 +285,13 @@ class KbService
     /**
      * Create an article (internal unless visibility says otherwise)
      *
-     * @throws Exception 400 invalid input
+     * @param array<string|int, mixed> $data
+     * @return array<string, mixed>
+     * @throws ValidationException Invalid input
      */
     public function createArticle(array $data): array
     {
-        $categoryId = $this->parseId((string)($data['categoryId'] ?? ''), 'categoryId');
+        $categoryId = $this->parseId($data['categoryId'] ?? '', 'categoryId');
         $this->lookupCategory($categoryId);
 
         $vars = [
@@ -272,7 +307,7 @@ class KbService
         $faq = FAQ::create();
         $errors = [];
         if (!$faq->update($vars, $errors)) {
-            throw new Exception($this->errorMessage($errors, 'Unable to create the article'), 400);
+            throw new ValidationException($this->errorMessage($errors, 'Unable to create the article'));
         }
 
         return $this->buildArticleResponse($this->lookupArticle((int)$faq->getId()), true);
@@ -284,7 +319,9 @@ class KbService
      * FAQ::update() expects the whole article: missing notes or help
      * topics would be cleared. The current values fill the gaps.
      *
-     * @throws Exception 400 invalid input, 404 unknown article or category
+     * @param array<string|int, mixed> $data
+     * @return array<string, mixed>
+     * @throws ApiException 400 invalid input, 404 unknown article or category
      */
     public function updateArticle(string $id, array $data): array
     {
@@ -293,7 +330,7 @@ class KbService
 
         $categoryId = (int)$faq->getCategoryId();
         if (array_key_exists('categoryId', $data)) {
-            $categoryId = $this->parseId((string)$data['categoryId'], 'categoryId');
+            $categoryId = $this->parseId($data['categoryId'], 'categoryId');
             $this->lookupCategory($categoryId);
         }
 
@@ -317,26 +354,27 @@ class KbService
 
         $errors = [];
         if (!$faq->update($vars, $errors)) {
-            throw new Exception($this->errorMessage($errors, 'Unable to update the article'), 400);
+            throw new ValidationException($this->errorMessage($errors, 'Unable to update the article'));
         }
 
         return $this->buildArticleResponse($this->lookupArticle($faqId), true);
     }
 
     /**
-     * @throws Exception 404
+     * @throws NotFoundException
      */
     public function lookupArticle(int $id): FAQ
     {
         $faq = FAQ::lookup($id);
         if (!$faq) {
-            throw new Exception('Article not found', 404);
+            throw new NotFoundException('Article not found');
         }
         return $faq;
     }
 
     /**
      * @param bool $withContent Include answer, notes and help topics
+     * @return array<string, mixed>
      */
     public function buildArticleResponse(FAQ $faq, bool $withContent): array
     {
@@ -448,24 +486,26 @@ class KbService
     // =========================================================================
 
     /**
-     * @throws Exception 400
+     * @throws ValidationException
      */
-    public function parseId(string $value, string $field): int
+    public function parseId(mixed $value, string $field): int
     {
-        $value = trim($value);
+        // Anything but a number or a string is no ID; casting an array would
+        // only hide that behind a PHP warning
+        $value = is_int($value) || is_string($value) ? trim((string)$value) : '';
         if (!preg_match('/^[1-9][0-9]{0,9}$/', $value)) {
-            throw new Exception("Invalid {$field}: expected a positive integer", 400);
+            throw new ValidationException("Invalid {$field}: expected a positive integer");
         }
         return (int)$value;
     }
 
     /**
-     * @throws Exception 400
+     * @throws ValidationException
      */
     public function visibility(mixed $value): int
     {
         if (!is_string($value) || !array_key_exists($value, self::VISIBILITY)) {
-            throw new Exception('Invalid visibility: use internal, public or featured', 400);
+            throw new ValidationException('Invalid visibility: use internal, public or featured');
         }
         return self::VISIBILITY[$value];
     }
@@ -477,39 +517,42 @@ class KbService
     }
 
     /**
-     * @throws Exception 400
+     * @throws ValidationException
      */
     private function question(mixed $value): string
     {
         if (!is_string($value) || trim($value) === '') {
-            throw new Exception('question is required', 400);
+            throw new ValidationException('question is required');
         }
         $value = trim($value);
         if (mb_strlen($value) > self::QUESTION_MAX_LENGTH) {
-            throw new Exception('question is too long (max ' . self::QUESTION_MAX_LENGTH . ' characters)', 400);
+            throw new ValidationException('question is too long (max ' . self::QUESTION_MAX_LENGTH . ' characters)');
         }
         return $value;
     }
 
     /**
-     * @throws Exception 400
+     * @throws ValidationException
      */
     private function categoryName(mixed $value): string
     {
         if (!is_string($value) || trim($value) === '') {
-            throw new Exception('name is required', 400);
+            throw new ValidationException('name is required');
         }
         $value = trim($value);
         $length = mb_strlen($value);
         if ($length < self::CATEGORY_NAME_MIN_LENGTH || $length > self::CATEGORY_NAME_MAX_LENGTH) {
-            throw new Exception(sprintf('name must have %d to %d characters',
-                self::CATEGORY_NAME_MIN_LENGTH, self::CATEGORY_NAME_MAX_LENGTH), 400);
+            throw new ValidationException(sprintf(
+                'name must have %d to %d characters',
+                self::CATEGORY_NAME_MIN_LENGTH,
+                self::CATEGORY_NAME_MAX_LENGTH
+            ));
         }
         return $value;
     }
 
     /**
-     * @throws Exception 400
+     * @throws ValidationException
      */
     private function categoryNotes(mixed $value): string
     {
@@ -517,27 +560,27 @@ class KbService
             return '';
         }
         if (!is_string($value)) {
-            throw new Exception('notes must be a string', 400);
+            throw new ValidationException('notes must be a string');
         }
         if (strlen($value) > self::CATEGORY_NOTES_MAX_BYTES) {
-            throw new Exception('notes is too long (max ' . self::CATEGORY_NOTES_MAX_BYTES . ' bytes for categories)', 400);
+            throw new ValidationException('notes is too long (max ' . self::CATEGORY_NOTES_MAX_BYTES . ' bytes for categories)');
         }
         return $value;
     }
 
     /**
-     * @throws Exception 400
+     * @throws ValidationException
      */
     private function requiredHtml(mixed $value, string $field): string
     {
         if (!is_string($value) || trim(strip_tags($value)) === '') {
-            throw new Exception("{$field} is required", 400);
+            throw new ValidationException("{$field} is required");
         }
         return $this->optionalHtml($value, $field);
     }
 
     /**
-     * @throws Exception 400
+     * @throws ValidationException
      */
     private function optionalHtml(mixed $value, string $field): string
     {
@@ -545,10 +588,10 @@ class KbService
             return '';
         }
         if (!is_string($value)) {
-            throw new Exception("{$field} must be a string", 400);
+            throw new ValidationException("{$field} must be a string");
         }
         if (strlen($value) > self::TEXT_MAX_BYTES) {
-            throw new Exception("{$field} is too long (max " . self::TEXT_MAX_BYTES . ' bytes)', 400);
+            throw new ValidationException("{$field} is too long (max " . self::TEXT_MAX_BYTES . ' bytes)');
         }
         return $value;
     }
@@ -557,16 +600,16 @@ class KbService
      * Validate a parent category; null or 0 means top level
      *
      * @param int|null $self Category being changed (must not become its own ancestor)
-     * @throws Exception 400 invalid parent, 404 unknown parent
+     * @throws ApiException 400 invalid parent, 404 unknown parent
      */
     private function parentId(mixed $value, ?int $self): ?int
     {
         if ($value === null || $value === 0 || $value === '0' || $value === '') {
             return null;
         }
-        $parentId = $this->parseId((string)$value, 'parentId');
+        $parentId = $this->parseId($value, 'parentId');
         if ($self !== null && $parentId === $self) {
-            throw new Exception('A category cannot be its own parent', 400);
+            throw new ValidationException('A category cannot be its own parent');
         }
 
         $current = $this->lookupCategory($parentId);
@@ -576,18 +619,18 @@ class KbService
                 return $parentId;
             }
             if ($self !== null && $next === $self) {
-                throw new Exception('A category cannot be moved below one of its subcategories', 400);
+                throw new ValidationException('A category cannot be moved below one of its subcategories');
             }
             $current = Category::lookup($next);
             if (!$current) {
                 return $parentId;
             }
         }
-        throw new Exception('Category nesting is too deep', 400);
+        throw new ValidationException('Category nesting is too deep');
     }
 
     /**
-     * @throws Exception 400
+     * @throws ValidationException
      */
     private function intParam(mixed $value, int $default, int $min, int $max, string $field): int
     {
@@ -595,17 +638,19 @@ class KbService
             return $default;
         }
         if (!is_numeric($value) || (int)$value != $value) {
-            throw new Exception("Invalid {$field}", 400);
+            throw new ValidationException("Invalid {$field}");
         }
         $value = (int)$value;
         if ($value < $min || $value > $max) {
-            throw new Exception("{$field} must be between {$min} and {$max}", 400);
+            throw new ValidationException("{$field} must be between {$min} and {$max}");
         }
         return $value;
     }
 
     /**
      * First osTicket validation error as client message
+     *
+     * @param array<mixed> $errors
      */
     private function errorMessage(array $errors, string $fallback): string
     {

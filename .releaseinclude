@@ -1,47 +1,20 @@
 # API Endpoints Plugin - Release Include File
-# Files to include in release builds
+# Files to include in release builds; a directory is shipped with everything
+# in it. tests/Release/check-zip.sh (step "Verify Release ZIP Contents" of
+# the CI job package-validation) compares the ZIP with the plugin's runtime
+# files.
 
 # Core plugin files
 plugin.php
 class.ApiEndpointsPlugin.php
 config.php
-htaccess.template
 
-# Controllers
+# Entry points of endpoint scripts left in /api/ by version 1.0.0
+# (the controllers themselves are in lib/Controllers/)
 controllers/
-controllers/ExtendedTicketApiController.php
-controllers/SubticketApiController.php
 
-# Libraries
+# Libraries (controllers, services, enums, exceptions, HTTP handling)
 lib/
-lib/XmlHelper.php
-
-# Assets
-assets/
-assets/admin-apikey-extension.js
-
-# API files (legacy endpoints)
-api/
-api/tickets-get.php
-api/tickets-search.php
-api/tickets-update.php
-api/tickets-delete.php
-api/tickets-stats.php
-api/tickets-statuses.php
-api/tickets-reply.php
-
-# API files (subticket endpoints)
-api/tickets-subtickets-create.php
-api/tickets-subtickets-list.php
-api/tickets-subtickets-parent.php
-api/tickets-subtickets-unlink.php
-
-# API files (task endpoints)
-api/tickets-tasks-get.php
-api/tickets-tasks-search.php
-api/tickets-tasks-create.php
-api/tickets-tasks-update.php
-api/tickets-tasks-delete.php
 
 # Documentation
 README.md

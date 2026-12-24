@@ -17,11 +17,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php-version: ['8.2', '8.3', '8.4']
+        php-version: ['8.3', '8.4', '8.5']
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup PHP ${{ matrix.php-version }}
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
@@ -36,6 +36,10 @@ jobs:
       - name: Install Composer Dependencies
         run: composer install --prefer-dist --no-progress --no-interaction
 
+      # Security advisories of the (development) dependencies in composer.lock
+      - name: Composer Audit
+        run: composer audit --locked
+
       - name: PHP Syntax Check
         run: |
           echo "Checking PHP syntax..."
@@ -47,13 +51,67 @@ jobs:
       - name: Run PHPUnit Tests
         run: vendor/bin/phpunit --testdox
 
+  static-analysis:
+    name: Static Analysis (PHPStan, PHPCS)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          coverage: none
+
+      - name: Install Composer Dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: PHPCS (PSR-12, phpcs.xml.dist)
+        run: vendor/bin/phpcs
+
+      # PHPStan reads osTicket's own classes from the release the smoke test uses
+      - name: Download osTicket source
+        run: tests/phpstan/osticket-source.sh
+
+      - name: PHPStan (phpstan.neon.dist)
+        run: vendor/bin/phpstan analyse --no-progress --memory-limit=2G
+
+  smoke:
+    name: Smoke Test (osTicket 1.18.5, PHP ${{ matrix.php-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        php-version: ['8.3', '8.4', '8.5']
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup PHP ${{ matrix.php-version }}
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ matrix.php-version }}
+          coverage: none
+
+      - name: Install Composer Dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      # Builds osTicket on the same PHP version and runs tests/Smoke inside it
+      - name: Run Smoke Test
+        run: tests/Smoke/run.sh ${{ matrix.php-version }}
+
   package-validation:
     name: Package Validation
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify Required Files
         run: |
@@ -66,8 +124,6 @@ jobs:
           test -f composer.json || { echo "Error: composer.json not found"; exit 1; }
           test -f .releaseinclude || { echo "Error: .releaseinclude not found"; exit 1; }
           test -f class.ApiEndpointsPlugin.php || { echo "Error: Main plugin class not found"; exit 1; }
-          test -d api || { echo "Error: api/ directory not found"; exit 1; }
-          test -d controllers || { echo "Error: controllers/ directory not found"; exit 1; }
           test -d lib || { echo "Error: lib/ directory not found"; exit 1; }
           test -d tests || { echo "Error: tests/ directory not found"; exit 1; }
           test -d vendor || echo "Warning: vendor/ not committed (expected, will be built on install)"
@@ -86,41 +142,55 @@ jobs:
           grep -q "class.ApiEndpointsPlugin.php" plugin.php || { echo "Error: Plugin class reference not found"; exit 1; }
           echo "✓ Plugin metadata valid"
 
-      - name: Verify API Endpoints
+      - name: Verify no files for osTicket's /api/ directory
         run: |
-          echo "Checking API endpoint files..."
-          test -f api/tickets-get.php || { echo "Error: tickets-get.php not found"; exit 1; }
-          test -f api/tickets-update.php || { echo "Error: tickets-update.php not found"; exit 1; }
-          test -f api/tickets-delete.php || { echo "Error: tickets-delete.php not found"; exit 1; }
-          test -f api/tickets-search.php || { echo "Error: tickets-search.php not found"; exit 1; }
-          test -f api/tickets-stats.php || { echo "Error: tickets-stats.php not found"; exit 1; }
-          test -f api/tickets-subtickets-parent.php || { echo "Error: subticket parent endpoint not found"; exit 1; }
-          test -f api/tickets-subtickets-list.php || { echo "Error: subticket list endpoint not found"; exit 1; }
-          test -f api/tickets-subtickets-create.php || { echo "Error: subticket create endpoint not found"; exit 1; }
-          test -f api/tickets-subtickets-unlink.php || { echo "Error: subticket unlink endpoint not found"; exit 1; }
-          echo "✓ All API endpoints present"
+          echo "Checking that no endpoint scripts or rewrite templates are shipped..."
+          test ! -e api || { echo "Error: api/ must not exist; endpoints are dispatcher routes"; exit 1; }
+          test ! -e htaccess.template || { echo "Error: htaccess.template must not exist"; exit 1; }
+          echo "✓ No files for /api/"
 
       - name: Verify Controllers
         run: |
           echo "Checking controller files..."
-          test -f controllers/ExtendedTicketApiController.php || { echo "Error: ExtendedTicketApiController not found"; exit 1; }
-          test -f controllers/SubticketApiController.php || { echo "Error: SubticketApiController not found"; exit 1; }
+          test -f lib/Controllers/ExtendedTicketApiController.php || { echo "Error: ExtendedTicketApiController not found"; exit 1; }
+          test -f lib/Controllers/SubticketApiController.php || { echo "Error: SubticketApiController not found"; exit 1; }
+          for name in Agent Reply Task Kb; do
+            test -f "lib/Controllers/${name}ApiController.php" || { echo "Error: ${name}ApiController not found"; exit 1; }
+          done
           echo "✓ All controllers present"
+
+      - name: Verify entry points of old endpoint scripts
+        run: |
+          echo "Checking the files that endpoint scripts of older versions load..."
+          test -f lib/ApiBootstrap.php || { echo "Error: lib/ApiBootstrap.php (2.x scripts) not found"; exit 1; }
+          test -f controllers/ExtendedTicketApiController.php || { echo "Error: controllers/ExtendedTicketApiController.php (1.0.0 scripts) not found"; exit 1; }
+          test -f controllers/SubticketApiController.php || { echo "Error: controllers/SubticketApiController.php (1.0.0 scripts) not found"; exit 1; }
+          echo "✓ All entry points present"
 
       - name: Verify Library Files
         run: |
           echo "Checking library files..."
           test -f lib/XmlHelper.php || { echo "Error: XmlHelper not found"; exit 1; }
-          test -f lib/ApiBootstrap.php || { echo "Error: ApiBootstrap not found"; exit 1; }
+          test -f lib/Http/ApiBootstrap.php || { echo "Error: ApiBootstrap not found"; exit 1; }
+          test -f lib/ApiEndpointRoutes.php || { echo "Error: ApiEndpointRoutes not found"; exit 1; }
+          test -f lib/LegacyUrlRoutes.php || { echo "Error: LegacyUrlRoutes not found"; exit 1; }
+          test -f lib/ApiEndpointHandlers.php || { echo "Error: ApiEndpointHandlers not found"; exit 1; }
+          test -f lib/LegacyApiCleanup.php || { echo "Error: LegacyApiCleanup not found"; exit 1; }
           test -d lib/Services || { echo "Error: lib/Services/ directory not found"; exit 1; }
           test -f lib/Services/TicketService.php || { echo "Error: TicketService not found"; exit 1; }
           test -f lib/Services/TicketValidatorService.php || { echo "Error: TicketValidatorService not found"; exit 1; }
           test -f lib/Services/PermissionChecker.php || { echo "Error: PermissionChecker not found"; exit 1; }
+          test -f lib/Services/TaskService.php || { echo "Error: TaskService not found"; exit 1; }
+          test -f lib/Services/KbService.php || { echo "Error: KbService not found"; exit 1; }
           test -d lib/Enums || { echo "Error: lib/Enums/ directory not found"; exit 1; }
           test -f lib/Enums/MessageFormat.php || { echo "Error: MessageFormat enum not found"; exit 1; }
           test -f lib/Enums/Permission.php || { echo "Error: Permission enum not found"; exit 1; }
           test -f lib/Enums/SortField.php || { echo "Error: SortField enum not found"; exit 1; }
           echo "✓ All library files present"
+
+      # Builds the ZIP from .releaseinclude and compares it with the runtime files
+      - name: Verify Release ZIP Contents
+        run: tests/Release/check-zip.sh
 
   # Fork only (not part of upstream PRs): gitleaks, TruffleHog, Trivy, Semgrep.
   # Semgrep blocks only new findings. Pinned to the commit of the release tag.
@@ -135,7 +205,7 @@ jobs:
   gate:
     name: Gate
     runs-on: ubuntu-latest
-    needs: [code-quality, package-validation, security]
+    needs: [code-quality, static-analysis, smoke, package-validation, security]
     if: always()
     steps:
       - name: Fail unless every job succeeded

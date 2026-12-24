@@ -13,13 +13,13 @@ Extends osTicket's REST API with powerful endpoints for advanced ticket manageme
 - Granular API Key Permissions per endpoint
 - Name-Based Filters (human-readable names instead of IDs)
 - No Core Modifications (Signal-based architecture, update-safe)
-- TDD-Tested with 168 tests
+- Unit and integration tests, plus a smoke test against a real osTicket 1.18.5
 
 ## Requirements
 
 - osTicket **1.18.x**
-- PHP **8.1+**
-- **Optional**: [Markdown Support Plugin](https://github.com/markus-michalski/osticket-plugins/tree/main/markdown-support) for Markdown rendering
+- PHP **8.3, 8.4 or 8.5**
+- **Optional**: [Markdown Support Plugin](https://github.com/markus-michalski/osticket-markdown-support) for Markdown rendering
 
 ## Installation
 
@@ -27,7 +27,15 @@ Extends osTicket's REST API with powerful endpoints for advanced ticket manageme
 2. Upload the `api-endpoints` folder to `/include/plugins/` on your osTicket server
 3. Enable in **Admin Panel > Manage > Plugins**
 
+Every endpoint is a route of osTicket's own API dispatcher; the plugin copies nothing into osTicket's `/api/` directory and needs no rewrite rule. On Nginx, the rule for osTicket's API must cover `/api/tickets…` and `/api/kb…`.
+
+### Upgrading from 2.x
+
+The endpoint scripts in osTicket's `/api/` directory are gone. Their URLs (`/api/tickets-get.php/…` and so on) still work, now as routes to the current endpoints, but only once the old script files are removed: a leftover file answers `404`. The plugin removes the files and its old rewrite rules itself when the web server may write to `/api/`. If it may not (read-only installation, files owned by root), remove `api/tickets-*.php`, `api/kb-*.php` and the plugin's block in `api/.htaccess` by hand or with your deployment. See the [upgrade notes](./CHANGELOG.md) of 3.1.0.
+
 ## Documentation
+
+- **Endpoints of this fork**: [openapi.yaml](./openapi.yaml), including the table of old and current URLs
 
 - **English**: https://faq.markus-michalski.net/en/osticket/api-endpoints
 - **Deutsch**: https://faq.markus-michalski.net/de/osticket/api-endpoints
@@ -37,7 +45,7 @@ Extends osTicket's REST API with powerful endpoints for advanced ticket manageme
 
 Thanks to everyone who has contributed fixes and features:
 
-- [@studio-prisma](https://github.com/studio-prisma) — ticket-creation authentication fix, subticket plugin resolution fix, bootstrap exception handling fix, ticket stats cast fix
+- [@studio-prisma](https://github.com/studio-prisma) — ticket-creation authentication fix, subticket plugin resolution fix, bootstrap exception handling fix, ticket stats cast fix, ticket update priority fix
 - [@ianice-lng](https://github.com/ianice-lng) — email filter for the ticket search endpoint
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) if you'd like to contribute too.

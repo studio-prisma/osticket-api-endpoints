@@ -1,4 +1,5 @@
 <?php
+
 /**
  * Ticket Service
  *
@@ -14,27 +15,35 @@
 
 declare(strict_types=1);
 
+namespace ApiEndpoints\Services;
+
+require_once __DIR__ . '/../Exceptions.php';
+
+use ApiEndpoints\Exceptions\NotFoundException;
+use RuntimeException;
+use Staff;
+use Ticket;
+use TicketStatus;
+
 class TicketService
 {
     /**
-     * Get ticket by number or ID with full details including thread/messages
+     * Get ticket by number with full details including thread/messages
      *
-     * @param string|int $ticketIdentifier Ticket number (e.g. ABC-123-456) or ID
+     * @param string|int $ticketIdentifier Ticket number (e.g. ABC-123-456)
      * @return array Ticket data with all messages
-     * @throws Exception if ticket not found (404)
+     * @throws NotFoundException if ticket not found (404)
      */
     public function getTicket(string|int $ticketIdentifier): array
     {
-        // Load ticket - try by number first (user provides ticket NUMBER like "781258")
+        // Load ticket by number only (user provides the ticket NUMBER like "781258").
+        // No fallback to internal ticket ID: a mistyped or already deleted number
+        // must not silently resolve to the unrelated ticket whose internal ID
+        // happens to equal that value (see issue #19).
         $ticket = Ticket::lookupByNumber((string)$ticketIdentifier);
 
-        // If not found by number, try by ID as fallback
         if (!$ticket) {
-            $ticket = Ticket::lookup($ticketIdentifier);
-        }
-
-        if (!$ticket) {
-            throw new Exception('Ticket not found', 404);
+            throw new NotFoundException('Ticket not found');
         }
 
         return $this->buildTicketResponse($ticket);
@@ -185,22 +194,20 @@ class TicketService
     /**
      * Delete a ticket and all associated data
      *
-     * @param string|int $ticketIdentifier Ticket number or internal ticket ID
+     * @param string|int $ticketIdentifier Ticket number
      * @return string Deleted ticket number
-     * @throws Exception 404 if ticket not found, 500 if deletion fails
+     * @throws NotFoundException if ticket not found
      */
     public function deleteTicket(string|int $ticketIdentifier): string
     {
-        // Lookup ticket by number first
+        // Lookup ticket by number only (user provides the ticket NUMBER).
+        // No fallback to internal ticket ID: a mistyped or already deleted number
+        // must not silently delete the unrelated ticket whose internal ID happens
+        // to equal that value (see issue #19).
         $ticket = Ticket::lookupByNumber((string)$ticketIdentifier);
 
-        // Fallback to ID lookup
         if (!$ticket) {
-            $ticket = Ticket::lookup($ticketIdentifier);
-        }
-
-        if (!$ticket) {
-            throw new Exception('Ticket not found', 404);
+            throw new NotFoundException('Ticket not found');
         }
 
         // Store ticket data BEFORE deletion (object will be destroyed)
@@ -219,10 +226,80 @@ class TicketService
      */
     public function getTicketStats(): array
     {
-        // Fetch all tickets
-        $tickets = Ticket::objects();
+        return $this->buildStatsFromRows($this->fetchStatsRows());
+    }
 
-        // Initialize global stats
+    /**
+     * Fetch ticket counts grouped by department, agent, closed and overdue
+     *
+     * Each row: dept_name, staff_id (0 = unassigned), is_closed, is_overdue, cnt.
+     * osTicket always defines the table constants; without them (test
+     * environment) the rows are derived from the ticket objects instead.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function fetchStatsRows(): array
+    {
+        if (!defined('TICKET_TABLE') || !defined('TICKET_STATUS_TABLE') || !defined('DEPT_TABLE')) {
+            return $this->statsRowsFromTicketObjects();
+        }
+
+        $sql = sprintf(
+            "SELECT d.name AS dept_name, t.staff_id AS staff_id,"
+            . " CASE WHEN st.state = 'closed' THEN 1 ELSE 0 END AS is_closed,"
+            . " t.isoverdue AS is_overdue, COUNT(*) AS cnt"
+            . " FROM %s t"
+            . " LEFT JOIN %s st ON st.id = t.status_id"
+            . " LEFT JOIN %s d ON d.id = t.dept_id"
+            . " GROUP BY d.id, d.name, t.staff_id, is_closed, t.isoverdue",
+            TICKET_TABLE,
+            TICKET_STATUS_TABLE,
+            DEPT_TABLE
+        );
+
+        $rows = [];
+        $result = db_query($sql);
+        if (!$result) {
+            throw new RuntimeException('Failed to read ticket statistics');
+        }
+        while ($row = db_fetch_array($result)) {
+            $rows[] = $row;
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Build one stats row per ticket from the ORM objects
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function statsRowsFromTicketObjects(): array
+    {
+        $rows = [];
+        foreach (Ticket::objects() as $ticket) {
+            $dept = $ticket->getDept();
+
+            $rows[] = [
+                'dept_name' => $dept ? $dept->getName() : null,
+                'staff_id' => (int)$ticket->getStaffId(),
+                'is_closed' => $ticket->isClosed() ? 1 : 0,
+                'is_overdue' => $ticket->isOverdue() ? 1 : 0,
+                'cnt' => 1,
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Aggregate grouped rows into the statistics response
+     *
+     * @param array<int, array<string, mixed>> $rows Rows from fetchStatsRows()
+     * @return array Statistics data structure
+     */
+    private function buildStatsFromRows(array $rows): array
+    {
         $stats = [
             'total' => 0,
             'open' => 0,
@@ -231,76 +308,47 @@ class TicketService
             'by_department' => [],
             'by_staff' => []
         ];
-
-        // Data structures for aggregation
         $deptStats = [];
         $staffStats = [];
+        $staffNames = [];
 
-        // Iterate through all tickets and aggregate stats
-        foreach ($tickets as $ticket) {
-            $stats['total']++;
+        foreach ($rows as $row) {
+            $count = (int)$row['cnt'];
+            $state = (int)$row['is_closed'] ? 'closed' : 'open';
+            $overdue = (int)$row['is_overdue'] ? $count : 0;
+            $deptName = $row['dept_name'] !== null ? (string)$row['dept_name'] : null;
 
-            $isClosed = $ticket->isClosed();
+            $stats['total'] += $count;
+            $stats[$state] += $count;
+            $stats['overdue'] += $overdue;
 
-            if ($isClosed) {
-                $stats['closed']++;
-            } else {
-                $stats['open']++;
+            if ($deptName !== null) {
+                $deptStats[$deptName] ??= ['total' => 0, 'open' => 0, 'closed' => 0, 'overdue' => 0];
+                $deptStats[$deptName]['total'] += $count;
+                $deptStats[$deptName][$state] += $count;
+                $deptStats[$deptName]['overdue'] += $overdue;
             }
 
-            if ($ticket->isOverdue()) {
-                $stats['overdue']++;
+            $staffId = (int)$row['staff_id'];
+            if ($staffId > 0 && !array_key_exists($staffId, $staffNames)) {
+                // Formatted like everywhere else in osTicket; null if the agent was deleted
+                $staff = Staff::lookup($staffId);
+                $staffNames[$staffId] = $staff ? (string)$staff->getName() : null;
             }
 
-            // Department stats
-            $dept = $ticket->getDept();
-            if ($dept) {
-                $deptName = $dept->getName();
-                if (!isset($deptStats[$deptName])) {
-                    $deptStats[$deptName] = ['total' => 0, 'open' => 0, 'closed' => 0, 'overdue' => 0];
-                }
-                $deptStats[$deptName]['total']++;
-                if ($isClosed) {
-                    $deptStats[$deptName]['closed']++;
-                } else {
-                    $deptStats[$deptName]['open']++;
-                }
-                if ($ticket->isOverdue()) {
-                    $deptStats[$deptName]['overdue']++;
-                }
-            }
+            if ($staffId > 0 && $staffNames[$staffId] !== null) {
+                $staffStats[$staffId] ??= [
+                    'staff_id' => $staffId,
+                    'staff_name' => $staffNames[$staffId],
+                    'total' => 0,
+                    'departments' => []
+                ];
+                $staffStats[$staffId]['total'] += $count;
 
-            // Staff stats
-            if ($ticket->getStaffId() && $ticket->getStaff()) {
-                $staffId = $ticket->getStaffId();
-                if (!isset($staffStats[$staffId])) {
-                    $staffStats[$staffId] = [
-                        'staff_id' => $staffId,
-                        'staff_name' => (string)$ticket->getStaff()->getName(),
-                        'total' => 0,
-                        'departments' => []
-                    ];
-                }
-                $staffStats[$staffId]['total']++;
-
-                // Department breakdown for this staff member
-                if ($dept) {
-                    $deptName = $dept->getName();
-                    if (!isset($staffStats[$staffId]['departments'][$deptName])) {
-                        $staffStats[$staffId]['departments'][$deptName] = [
-                            'open' => 0,
-                            'closed' => 0,
-                            'overdue' => 0
-                        ];
-                    }
-                    if ($isClosed) {
-                        $staffStats[$staffId]['departments'][$deptName]['closed']++;
-                    } else {
-                        $staffStats[$staffId]['departments'][$deptName]['open']++;
-                    }
-                    if ($ticket->isOverdue()) {
-                        $staffStats[$staffId]['departments'][$deptName]['overdue']++;
-                    }
+                if ($deptName !== null) {
+                    $staffStats[$staffId]['departments'][$deptName] ??= ['open' => 0, 'closed' => 0, 'overdue' => 0];
+                    $staffStats[$staffId]['departments'][$deptName][$state] += $count;
+                    $staffStats[$staffId]['departments'][$deptName]['overdue'] += $overdue;
                 }
             }
         }
@@ -310,7 +358,7 @@ class TicketService
         $stats['by_department'] = $deptStats;
 
         // Sort staff by name and convert to indexed array
-        usort($staffStats, fn($a, $b) => strcmp((string)$a['staff_name'], (string)$b['staff_name']));
+        usort($staffStats, fn($a, $b) => strcmp($a['staff_name'], $b['staff_name']));
         $stats['by_staff'] = array_values($staffStats);
 
         return $stats;

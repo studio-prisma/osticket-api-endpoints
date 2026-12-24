@@ -6,7 +6,7 @@ Only the latest minor release of this fork receives security fixes. Older tags a
 
 | Version | Supported |
 |---|---|
-| 2.6.x | yes |
+| 3.1.x | yes |
 | everything older | no |
 
 The upstream project [markus-michalski/osticket-api-endpoints](https://github.com/markus-michalski/osticket-api-endpoints) has its own release line. Fixes made here are offered upstream as pull requests; whether and when they land there is the upstream maintainer's decision.
@@ -18,7 +18,7 @@ Use **[GitHub Security Advisories](https://github.com/studio-prisma/osticket-api
 Include:
 
 - the plugin version, the osTicket version and the PHP version
-- the endpoint (for example `api/tickets-update.php`) and the permissions of the API key you used
+- the endpoint (for example `PATCH /api/tickets/{number}.json`) and the permissions of the API key you used
 - what the caller gains, not only what misbehaves
 - reproduction steps, ideally against a clean osTicket 1.18 install
 
@@ -28,11 +28,12 @@ Please do not include ticket contents, customer data, API keys or database dumps
 
 ## In Scope
 
-The plugin adds endpoints under `api/` (tickets, replies, attachments, statistics, subtickets, tasks). Each one checks a permission flag on the osTicket API key (`can_read_tickets`, `can_update_tickets`, `can_delete_tickets`, `can_reply_tickets`, `can_read_stats`, `can_manage_subtickets`, `can_read_tasks`, `can_create_tasks`, … ). A real finding looks like one of these:
+The plugin adds routes to osTicket's API dispatcher below `/api/tickets` and `/api/kb` (tickets, replies, attachments, statistics, subtickets, tasks, knowledge base), and the URLs of the old endpoint scripts (`/api/tickets-get.php/…`) as aliases of them. Each one checks a permission flag on the osTicket API key (`can_read_tickets`, `can_update_tickets`, `can_delete_tickets`, `can_reply_tickets`, `can_read_stats`, `can_manage_subtickets`, `can_read_tasks`, `can_create_tasks`, `can_read_kb`, `can_write_kb`, … ). A real finding looks like one of these:
 
 - **Permission bypass.** An endpoint does something the API key's flags do not allow: reading without `can_read_tickets`, deleting without `can_delete_tickets`, replying without `can_reply_tickets`, changing subticket links without `can_manage_subtickets`, and so on.
 - **Acting as the wrong agent.** Replies run as the agent set in "Reply as Agent", task changes as the agent set in "Tasks as Agent"; with the setting off, the endpoint is disabled whatever the key allows. A request that makes them run as a different agent, runs them while the setting is off, or bypasses the agent's department access is a finding.
-- **Attachment download beyond the ticket.** `api/tickets-attachment-download.php` returns a file that does not belong to the requested ticket, or a file from the server's file system.
+- **Attachment download beyond its scope.** `/api/tickets/attachments/{id}.json` returns a file that is not attached to a ticket thread (or, for a key with `can_read_tasks`, a task thread), or a file from the server's file system.
+- **A difference between an old URL and the current one.** An alias must never allow more than the current URL.
 - **Information disclosure in responses.** File system paths, stack traces, SQL, PHP or server details in any error response.
 - **Injection.** SQL built from a request parameter or a name-based filter without parameterisation or `db_input()`; HTML or script in API-created content that osTicket renders unescaped in the staff or client view.
 
@@ -42,10 +43,10 @@ Documented design decisions are not findings. Naming them here saves everyone a 
 
 - **Vulnerabilities in osTicket core,** including its API key model (key generation, the IP binding of a key). Report those to the [osTicket project](https://github.com/osTicket/osTicket/security).
 - **A caller with a valid key doing what the key allows.** An API key with `can_delete_tickets` can delete tickets; that is the permission, not a flaw. Keys are as sensitive as an admin password.
-- **Statistics are system-wide.** `api/tickets-stats.php` returns counts across departments and agents to any key with `can_read_stats`. It returns numbers, not ticket contents.
+- **Statistics are system-wide.** `/api/tickets/stats` returns counts across departments and agents to any key with `can_read_stats`. It returns numbers, not ticket contents.
 - **Markdown rendering.** The optional Markdown Support plugin renders ticket bodies; findings in its renderer belong to [that project](https://github.com/markus-michalski/osticket-plugins).
 - **Anything requiring an already-compromised API key, agent account, admin account or server.**
-- **Findings in development dependencies** (`phpunit/phpunit`, `doctrine/instantiator`). They are not part of the release package; Dependabot tracks them.
+- **Findings in development dependencies** (PHPUnit, PHPStan, PHP_CodeSniffer). They are not part of the release package; Dependabot tracks them.
 - **Automated scanner output without a working proof of concept.**
 
 ## Handling of Secrets

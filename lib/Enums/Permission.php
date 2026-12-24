@@ -1,12 +1,19 @@
 <?php
+
 /**
  * Permission Enum
  *
  * Defines API key permission types for the extended API endpoints.
  * Maps to database columns in ost_api_key table.
+ *
+ * This is the only list of permission columns: the table migration, the
+ * admin permission table and pre_save() all loop over the cases. A new
+ * permission is a new case, added at the end.
  */
 
 declare(strict_types=1);
+
+namespace ApiEndpoints\Enums;
 
 enum Permission: string
 {
@@ -61,20 +68,20 @@ enum Permission: string
     {
         return match ($this) {
             self::CreateTickets => 'POST /tickets',
-            self::UpdateTickets => 'PATCH /tickets/:id',
+            self::UpdateTickets => 'PATCH/PUT /tickets/:number',
             self::ReadTickets => 'GET /tickets/:number',
             self::SearchTickets => 'GET /tickets/search',
             self::DeleteTickets => 'DELETE /tickets/:number',
-            self::ReadStats => 'GET /tickets-stats',
+            self::ReadStats => 'GET /tickets/stats',
             self::ManageSubtickets => 'Subticket Operations',
-            self::ReplyTickets => 'POST /tickets-reply/:number',
-            self::CreateTasks => 'POST /tickets-tasks-create',
-            self::UpdateTasks => 'PATCH /tickets-tasks-update/:number',
-            self::ReadTasks => 'GET /tickets-tasks-get/:number',
-            self::SearchTasks => 'GET /tickets-tasks-search',
-            self::DeleteTasks => 'DELETE /tickets-tasks-delete/:number',
-            self::ReadKb => 'GET /kb-categories-list, /kb-faq-search, /kb-faq-get/:id',
-            self::WriteKb => 'POST/PATCH /kb-categories-*, /kb-faq-create, /kb-faq-update/:id',
+            self::ReplyTickets => 'POST /tickets/:number/reply',
+            self::CreateTasks => 'POST /tickets/tasks',
+            self::UpdateTasks => 'PATCH/PUT /tickets/tasks/:number',
+            self::ReadTasks => 'GET /tickets/tasks/:number',
+            self::SearchTasks => 'GET /tickets/tasks/search',
+            self::DeleteTasks => 'DELETE /tickets/tasks/:number',
+            self::ReadKb => 'GET /kb/categories, /kb/articles/search, /kb/articles/:id',
+            self::WriteKb => 'POST/PATCH/PUT /kb/categories, /kb/articles',
         };
     }
 
@@ -113,6 +120,74 @@ enum Permission: string
     public static function columnNames(): array
     {
         return array_column(self::cases(), 'value');
+    }
+
+    /**
+     * Whether the column is osTicket's own (it exists without the plugin)
+     *
+     * @return bool
+     */
+    public function isCoreColumn(): bool
+    {
+        return $this === self::CreateTickets;
+    }
+
+    /**
+     * The columns the plugin adds to the API key table, in table order
+     *
+     * @return list<self>
+     */
+    public static function pluginColumns(): array
+    {
+        return array_values(array_filter(
+            self::cases(),
+            fn(self $permission) => !$permission->isCoreColumn()
+        ));
+    }
+
+    /**
+     * The column this one follows in the API key table
+     *
+     * @return self|null Null for the first case
+     */
+    public function previous(): ?self
+    {
+        $previous = null;
+        foreach (self::cases() as $case) {
+            if ($case === $this) {
+                return $previous;
+            }
+            $previous = $case;
+        }
+
+        return null;
+    }
+
+    /**
+     * Key of this permission's checkbox array in the admin permission table
+     * (api_key_<formKey>_permissions[<key id>])
+     *
+     * @return string
+     */
+    public function formKey(): string
+    {
+        return match ($this) {
+            self::CreateTickets => 'create',
+            self::UpdateTickets => 'update',
+            self::ReadTickets => 'read',
+            self::SearchTickets => 'search',
+            self::DeleteTickets => 'delete',
+            self::ReadStats => 'stats',
+            self::ManageSubtickets => 'subticket',
+            self::ReplyTickets => 'reply',
+            self::CreateTasks => 'create_tasks',
+            self::UpdateTasks => 'update_tasks',
+            self::ReadTasks => 'read_tasks',
+            self::SearchTasks => 'search_tasks',
+            self::DeleteTasks => 'delete_tasks',
+            self::ReadKb => 'read_kb',
+            self::WriteKb => 'write_kb',
+        };
     }
 
     /**

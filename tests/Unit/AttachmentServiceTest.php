@@ -1,5 +1,6 @@
 <?php
 
+use ApiEndpoints\Services\AttachmentService;
 use PHPUnit\Framework\TestCase;
 
 // Load the service
@@ -22,6 +23,26 @@ class AttachmentServiceTest extends TestCase
     {
         AttachmentFile::$mockData = [];
         $this->service = AttachmentService::getInstance();
+
+        // Every file in these tests is attached to a ticket thread entry
+        foreach (
+            [
+            'ATTACHMENT_TABLE' => 'ost_attachment',
+            'THREAD_ENTRY_TABLE' => 'ost_thread_entry',
+            'THREAD_TABLE' => 'ost_thread',
+            ] as $name => $table
+        ) {
+            if (!defined($name)) {
+                define($name, $table);
+            }
+        }
+        TestDb::reset();
+        TestDb::$handler = fn(string $sql) => [['1' => 1]];
+    }
+
+    protected function tearDown(): void
+    {
+        TestDb::reset();
     }
 
     /**
@@ -110,7 +131,7 @@ class AttachmentServiceTest extends TestCase
     /**
      * Test 500 error when file content is empty (null)
      */
-    public function testDownloadAttachmentReturns500WhenContentIsNull(): void
+    public function testDownloadAttachmentFailsInternallyWhenContentIsNull(): void
     {
         $file = new AttachmentFile([
             'id' => 44,
@@ -121,8 +142,8 @@ class AttachmentServiceTest extends TestCase
         ]);
         AttachmentFile::$mockData[44] = $file;
 
-        $this->expectException(Exception::class);
-        $this->expectExceptionCode(500);
+        // An internal failure: the error renderer answers 500 without the detail
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Failed to read file content');
 
         $this->service->downloadAttachment(44);
@@ -131,7 +152,7 @@ class AttachmentServiceTest extends TestCase
     /**
      * Test 500 error when file content is false
      */
-    public function testDownloadAttachmentReturns500WhenContentIsFalse(): void
+    public function testDownloadAttachmentFailsInternallyWhenContentIsFalse(): void
     {
         $file = new AttachmentFile([
             'id' => 45,
@@ -142,8 +163,8 @@ class AttachmentServiceTest extends TestCase
         ]);
         AttachmentFile::$mockData[45] = $file;
 
-        $this->expectException(Exception::class);
-        $this->expectExceptionCode(500);
+        // An internal failure: the error renderer answers 500 without the detail
+        $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Failed to read file content');
 
         $this->service->downloadAttachment(45);

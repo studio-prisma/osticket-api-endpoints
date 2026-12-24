@@ -1,4 +1,5 @@
 <?php
+
 /**
  * Ticket Validator Service
  *
@@ -18,16 +19,36 @@
 
 declare(strict_types=1);
 
+namespace ApiEndpoints\Services;
+
 require_once __DIR__ . '/../Enums/MessageFormat.php';
+require_once __DIR__ . '/../Exceptions.php';
+
+use ApiEndpoints\Enums\MessageFormat;
+use ApiEndpoints\Exceptions\ApiException;
+use ApiEndpoints\Exceptions\NotFoundException;
+use ApiEndpoints\Exceptions\ValidationException;
+use DateTime;
+use Dept;
+use Exception;
+use Priority;
+use SLA;
+use Staff;
+use Ticket;
+use TicketStatus;
+use Topic;
 
 class TicketValidatorService
 {
+    /** Status states that may be set via the API */
+    private const SETTABLE_STATUS_STATES = ['open', 'closed'];
+
     /**
      * Validate format parameter
      *
      * @param string|null $format Format to validate
      * @return string Validated and normalized format
-     * @throws Exception If format is invalid (400)
+     * @throws ValidationException If format is invalid (400)
      */
     public function validateFormat(?string $format): string
     {
@@ -35,9 +56,9 @@ class TicketValidatorService
 
         if ($formatEnum === null) {
             if ($format === null || trim($format) === '') {
-                throw new Exception('Format cannot be empty', 400);
+                throw new ValidationException('Format cannot be empty');
             }
-            throw new Exception('Invalid format. Allowed: ' . MessageFormat::allowedList(), 400);
+            throw new ValidationException('Invalid format. Allowed: ' . MessageFormat::allowedList());
         }
 
         return $formatEnum->value;
@@ -51,7 +72,7 @@ class TicketValidatorService
      *
      * @param int|string $deptId Department ID or name
      * @return int Validated department ID
-     * @throws Exception If department not found (404) or inactive (400)
+     * @throws ApiException If department not found (404) or inactive (400)
      */
     public function validateDepartmentId(int|string $deptId): int
     {
@@ -64,11 +85,11 @@ class TicketValidatorService
         $dept = Dept::lookup($deptId);
 
         if (!$dept) {
-            throw new Exception('Department not found', 404);
+            throw new NotFoundException('Department not found');
         }
 
         if (!$dept->isActive()) {
-            throw new Exception('Department is not active', 400);
+            throw new ValidationException('Department is not active');
         }
 
         return (int)$deptId;
@@ -79,7 +100,7 @@ class TicketValidatorService
      *
      * @param string $name Department name
      * @return int Resolved department ID
-     * @throws Exception If department not found (404)
+     * @throws NotFoundException If department not found (404)
      */
     private function resolveDepartmentByName(string $name): int
     {
@@ -92,7 +113,7 @@ class TicketValidatorService
             }
         }
 
-        throw new Exception("Department '{$name}' not found", 404);
+        throw new NotFoundException("Department '{$name}' not found");
     }
 
     /**
@@ -100,7 +121,7 @@ class TicketValidatorService
      *
      * @param int|string $topicId Topic ID or name
      * @return int Validated topic ID
-     * @throws Exception If topic not found (404) or inactive (400)
+     * @throws ApiException If topic not found (404) or inactive (400)
      */
     public function validateTopicId(int|string $topicId): int
     {
@@ -113,11 +134,11 @@ class TicketValidatorService
         $topic = Topic::lookup($topicId);
 
         if (!$topic) {
-            throw new Exception('Help Topic not found', 404);
+            throw new NotFoundException('Help Topic not found');
         }
 
         if (!$topic->isActive()) {
-            throw new Exception('Help Topic is not active', 400);
+            throw new ValidationException('Help Topic is not active');
         }
 
         return (int)$topicId;
@@ -128,7 +149,7 @@ class TicketValidatorService
      *
      * @param string $name Topic name
      * @return int Resolved topic ID
-     * @throws Exception If topic not found (404)
+     * @throws NotFoundException If topic not found (404)
      */
     private function resolveTopicByName(string $name): int
     {
@@ -148,7 +169,7 @@ class TicketValidatorService
             return (int)$resolvedId;
         }
 
-        throw new Exception("Help Topic '{$name}' not found", 404);
+        throw new NotFoundException("Help Topic '{$name}' not found");
     }
 
     /**
@@ -156,7 +177,7 @@ class TicketValidatorService
      *
      * @param int|string $statusId Status ID or name
      * @return int Validated status ID
-     * @throws Exception If status not found (404)
+     * @throws NotFoundException If status not found (404)
      */
     public function validateStatusId(int|string $statusId): int
     {
@@ -169,7 +190,14 @@ class TicketValidatorService
         $status = TicketStatus::lookup($statusId);
 
         if (!$status) {
-            throw new Exception('Status not found', 404);
+            throw new NotFoundException('Status not found');
+        }
+
+        // Only open and closed statuses can be set via the API; archived and
+        // deleted states are left to agents in the staff panel
+        $state = method_exists($status, 'getState') ? $status->getState() : null;
+        if (!in_array($state, self::SETTABLE_STATUS_STATES, true)) {
+            throw new ValidationException('Status cannot be set via the API');
         }
 
         return (int)$statusId;
@@ -180,7 +208,7 @@ class TicketValidatorService
      *
      * @param string $name Status name
      * @return int Resolved status ID
-     * @throws Exception If status not found (404)
+     * @throws NotFoundException If status not found (404)
      */
     private function resolveStatusByName(string $name): int
     {
@@ -190,7 +218,7 @@ class TicketValidatorService
             }
         }
 
-        throw new Exception("Status '{$name}' not found", 404);
+        throw new NotFoundException("Status '{$name}' not found");
     }
 
     /**
@@ -198,7 +226,7 @@ class TicketValidatorService
      *
      * @param int|string $priorityId Priority ID or name (e.g. "High")
      * @return int Validated priority ID
-     * @throws Exception If priority not found (404)
+     * @throws NotFoundException If priority not found (404)
      */
     public function validatePriorityId(int|string $priorityId): int
     {
@@ -209,7 +237,7 @@ class TicketValidatorService
         $priority = Priority::lookup((int)$priorityId);
 
         if (!$priority) {
-            throw new Exception('Priority not found', 404);
+            throw new NotFoundException('Priority not found');
         }
 
         return (int)$priorityId;
@@ -223,18 +251,20 @@ class TicketValidatorService
      *
      * @param string $name Priority name
      * @return int Resolved priority ID
-     * @throws Exception If priority not found (404)
+     * @throws NotFoundException If priority not found (404)
      */
     private function resolvePriorityByName(string $name): int
     {
         foreach (Priority::objects() as $priority) {
-            if (strcasecmp((string)$priority->getDesc(), $name) === 0
-                || strcasecmp((string)$priority->getTag(), $name) === 0) {
+            if (
+                strcasecmp((string)$priority->getDesc(), $name) === 0
+                || strcasecmp((string)$priority->getTag(), $name) === 0
+            ) {
                 return (int)$priority->getId();
             }
         }
 
-        throw new Exception("Priority '{$name}' not found", 404);
+        throw new NotFoundException("Priority '{$name}' not found");
     }
 
     /**
@@ -242,7 +272,7 @@ class TicketValidatorService
      *
      * @param int|string $slaId SLA ID or name
      * @return int Validated SLA ID
-     * @throws Exception If SLA not found (404) or inactive (400)
+     * @throws ApiException If SLA not found (404) or inactive (400)
      */
     public function validateSlaId(int|string $slaId): int
     {
@@ -255,11 +285,11 @@ class TicketValidatorService
         $sla = SLA::lookup($slaId);
 
         if (!$sla) {
-            throw new Exception('SLA not found', 404);
+            throw new NotFoundException('SLA not found');
         }
 
         if (!$sla->isActive()) {
-            throw new Exception('SLA is not active', 400);
+            throw new ValidationException('SLA is not active');
         }
 
         return (int)$slaId;
@@ -270,7 +300,7 @@ class TicketValidatorService
      *
      * @param string $name SLA name
      * @return int Resolved SLA ID
-     * @throws Exception If SLA not found (404)
+     * @throws NotFoundException If SLA not found (404)
      */
     private function resolveSlaByName(string $name): int
     {
@@ -290,7 +320,7 @@ class TicketValidatorService
             return (int)$resolvedId;
         }
 
-        throw new Exception("SLA '{$name}' not found", 404);
+        throw new NotFoundException("SLA '{$name}' not found");
     }
 
     /**
@@ -300,48 +330,68 @@ class TicketValidatorService
      *
      * @param int|string $staffId Staff ID or username
      * @return int Validated staff ID
-     * @throws Exception If staff not found (404) or inactive (400)
+     * @throws ApiException If staff not found (404) or inactive (400)
      */
-    public function validateStaffId(int|string $staffId): int
+    public function validateStaffId(int|string $staffId, ?int $deptId = null): int
     {
         // Staff::lookup() already handles username, email, or ID
         $staff = Staff::lookup($staffId);
 
         if (!$staff) {
-            throw new Exception('Staff member not found', 404);
+            throw new NotFoundException('Staff member not found');
         }
 
         if (!$staff->isActive()) {
-            throw new Exception('Staff member is not active', 400);
+            throw new ValidationException('Staff member is not active');
+        }
+
+        if ($deptId !== null && !$this->staffHasDepartmentAccess($staff, $deptId)) {
+            throw new ValidationException('Staff member has no access to the ticket department');
         }
 
         return (int)$staff->getId();
     }
 
     /**
+     * Whether the agent can access the department (primary or extended access)
+     *
+     * @param Staff $staff The agent
+     * @param int $deptId Department ID
+     * @return bool
+     */
+    private function staffHasDepartmentAccess(Staff $staff, int $deptId): bool
+    {
+        if (!method_exists($staff, 'getDepartments')) {
+            return false;
+        }
+
+        $departments = array_map('intval', (array)$staff->getDepartments());
+
+        return in_array($deptId, $departments, true);
+    }
+
+    /**
      * Validate parent ticket for subticket creation
      *
-     * @param int|string $parentId Parent ticket number or ID
+     * @param int|string $parentId Parent ticket number
      * @return int Validated parent ticket ID (internal ID)
-     * @throws Exception If parent not found (404) or is itself a child (400)
+     * @throws ApiException If parent not found (404) or is itself a child (400)
      */
     public function validateParentTicketId(int|string $parentId): int
     {
-        // Try to lookup by number first (user provides ticket NUMBER like "191215")
+        // Lookup by number only (user provides the ticket NUMBER like "191215").
+        // No fallback to internal ticket ID: a mistyped number must not silently
+        // set the parent to the unrelated ticket whose internal ID happens to
+        // equal that value (see issue #19).
         $parent = Ticket::lookupByNumber((string)$parentId);
 
-        // If not found by number, try by ID as fallback
         if (!$parent) {
-            $parent = Ticket::lookup($parentId);
-        }
-
-        if (!$parent) {
-            throw new Exception('Parent ticket not found', 404);
+            throw new NotFoundException('Parent ticket not found');
         }
 
         // Check if parent is not itself a child
         if (method_exists($parent, 'isChild') && $parent->isChild()) {
-            throw new Exception('Parent ticket cannot be a child of another ticket', 400);
+            throw new ValidationException('Parent ticket cannot be a child of another ticket');
         }
 
         // Return the INTERNAL ID (ticket_id), not the number
@@ -360,7 +410,7 @@ class TicketValidatorService
      *
      * @param string|null $dueDate Date string or null
      * @return string|null Normalized MySQL datetime string or null
-     * @throws Exception If date format is invalid (400)
+     * @throws ValidationException If date format is invalid (400)
      */
     public function validateDueDate(?string $dueDate): ?string
     {
@@ -376,9 +426,8 @@ class TicketValidatorService
             // Return in MySQL datetime format
             return $dateTime->format('Y-m-d H:i:s');
         } catch (Exception $e) {
-            throw new Exception(
-                'Invalid date format for dueDate. Expected ISO 8601 format (e.g., "2025-01-31" or "2025-01-31T17:30:00")',
-                400
+            throw new ValidationException(
+                'Invalid date format for dueDate. Expected ISO 8601 format (e.g., "2025-01-31" or "2025-01-31T17:30:00")'
             );
         }
     }
@@ -386,27 +435,15 @@ class TicketValidatorService
     /**
      * Check if Markdown Support Plugin is active
      *
+     * The plugin declares MarkdownThreadEntryBody in its bootstrap() only
+     * while it is active and its "enabled" setting is on; without that class
+     * osTicket cannot store a Markdown body, whatever the plugin table says.
+     *
      * @return bool True if plugin is active
      */
     public function isMarkdownPluginActive(): bool
     {
-        // Method 1: Check if MarkdownThreadEntryBody class exists (preferred, faster)
-        if (class_exists('MarkdownThreadEntryBody')) {
-            return true;
-        }
-
-        // Method 2: Check via PluginManager. Its API differs between
-        // osTicket versions (1.18 needs an install path), so any failure
-        // here means "not active" instead of breaking the request.
-        try {
-            $markdownPlugin = PluginManager::getInstance()->getPlugin('markdown-support');
-
-            return $markdownPlugin
-                && method_exists($markdownPlugin, 'isActive')
-                && $markdownPlugin->isActive();
-        } catch (Throwable $e) {
-            return false;
-        }
+        return class_exists('MarkdownThreadEntryBody');
     }
 
     /**

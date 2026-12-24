@@ -1,5 +1,7 @@
 <?php
 
+use ApiEndpoints\Enums\Permission;
+
 // Only include osTicket classes if they exist (not in test environment)
 if (defined('INCLUDE_DIR') && file_exists(INCLUDE_DIR . 'class.plugin.php')) {
     require_once INCLUDE_DIR . 'class.plugin.php';
@@ -10,13 +12,26 @@ if (class_exists('ApiEndpointsConfig')) {
     return;
 }
 
+require_once __DIR__ . '/lib/Enums/Permission.php';
+
 /**
  * API Endpoints Plugin Configuration
  *
  * Configuration options for the API Endpoints plugin, allowing admins
  * to enable/disable individual API endpoints and control plugin behavior.
  */
-class ApiEndpointsConfig extends PluginConfig {
+class ApiEndpointsConfig extends PluginConfig
+{
+    /**
+     * Hidden field rendered with the permission table. Its presence tells
+     * pre_save() that the table was submitted, so cleared checkboxes (which
+     * browsers do not send) are saved as revoked.
+     */
+    public const PERMISSIONS_FORM_MARKER = 'api_key_permissions_form';
+
+    /** Hidden field listing the IDs of the API keys shown in the permission table */
+    public const PERMISSIONS_SHOWN_KEYS = 'api_key_permissions_shown';
+
 
     /**
      * Translate strings (for i18n support)
@@ -24,11 +39,16 @@ class ApiEndpointsConfig extends PluginConfig {
      * @param string $plugin Plugin identifier
      * @return array Translation functions
      */
-    static function translate($plugin = 'api-endpoints') {
+    public static function translate($plugin = 'api-endpoints')
+    {
         if (!method_exists('Plugin', 'translate')) {
             return array(
-                function($x) { return $x; },
-                function($x, $y, $n) { return $n != 1 ? $y : $x; },
+                function ($x) {
+                    return $x;
+                },
+                function ($x, $y, $n) {
+                    return $n != 1 ? $y : $x;
+                },
             );
         }
         return Plugin::translate($plugin);
@@ -39,7 +59,8 @@ class ApiEndpointsConfig extends PluginConfig {
      *
      * @return array Configuration fields
      */
-    function getOptions() {
+    public function getOptions()
+    {
         list($__, $_N) = self::translate();
 
         return array(
@@ -65,7 +86,7 @@ class ApiEndpointsConfig extends PluginConfig {
                 'default' => '',
                 'configuration' => array(
                     'html' => true,
-                    'content' => '<div style="background: #f5f5f5; padding: 15px; border-left: 4px solid #2196F3; margin: 10px 0;"><p style="margin: 0 0 10px 0;"><strong>The following API endpoints are available:</strong></p><ul style="margin: 5px 0; padding-left: 20px; list-style: none;"><li style="margin: 5px 0;">✓ <strong>POST /tickets</strong> - Create tickets with format (markdown/html/text) and department<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_create_tickets</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>PATCH/PUT /tickets/:id</strong> - Update tickets (department, topic, parent, priority, status, SLA, staff)<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_update_tickets</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>GET /tickets-get.php/:number</strong> - Retrieve ticket by number with full details and thread<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_read_tickets</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>GET /tickets-search.php</strong> - Search tickets by query, status, department with pagination<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_search_tickets</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>DELETE /tickets-delete.php/:number</strong> - Delete tickets with cascading cleanup<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_delete_tickets</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>GET /tickets-stats.php</strong> - Retrieve ticket statistics for dashboards and reporting<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_read_stats</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>Subticket Operations</strong> - Manage parent-child ticket relationships (get parent, list children, create/unlink)<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_manage_subtickets</code> permission (requires Subticket Manager Plugin)</span></li><li style="margin: 5px 0;">✓ <strong>POST /tickets-reply.php/:number</strong> - Reply to the customer (public reply, sends the reply email)<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_reply_tickets</code> permission and the "Reply as Agent" setting</span></li><li style="margin: 5px 0;">✓ <strong>Task Operations</strong> - Read, search, create, update (edit, assign, transfer, due date, close/reopen, link to a ticket, notes) and delete tasks<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_create_tasks</code>, <code>can_update_tasks</code>, <code>can_read_tasks</code>, <code>can_search_tasks</code>, <code>can_delete_tasks</code>; changes also need the "Tasks as Agent" setting</span></li><li style="margin: 5px 0;">✓ <strong>Knowledge Base</strong> - List, create and change FAQ categories; search, read, create and change FAQ articles, including internal/public/featured. Nothing is deleted. Friendly /kb/&lt;slug&gt; URLs are read from the root .htaccess<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_read_kb</code>, <code>can_write_kb</code></span></li></ul><p style="margin: 15px 0 0 0; padding: 10px; background: #fff3e0; border-left: 3px solid #ff9800; font-size: 13px;"><strong>⚠ Important:</strong> Access to these endpoints is controlled individually per API Key using the permissions below.</p></div>'
+                    'content' => '<div style="background: #f5f5f5; padding: 15px; border-left: 4px solid #2196F3; margin: 10px 0;"><p style="margin: 0 0 10px 0;"><strong>The following API endpoints are available:</strong></p><ul style="margin: 5px 0; padding-left: 20px; list-style: none;"><li style="margin: 5px 0;">✓ <strong>POST /api/tickets.json</strong> - Create tickets with format (markdown/html/text) and department<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_create_tickets</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>PATCH/PUT /api/tickets/:number.json</strong> - Update tickets (subject, department, topic, parent, priority, status, SLA, staff)<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_update_tickets</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>GET /api/tickets/:number.json</strong> - Retrieve ticket by number with full details and thread<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_read_tickets</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>GET /api/tickets/search.json</strong> - Search tickets by query, status, department with pagination<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_search_tickets</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>DELETE /api/tickets/:number.json</strong> - Delete tickets with cascading cleanup<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_delete_tickets</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>GET /api/tickets/stats.json</strong> - Retrieve ticket statistics for dashboards and reporting<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_read_stats</code> permission</span></li><li style="margin: 5px 0;">✓ <strong>Subticket Operations</strong> - Manage parent-child ticket relationships (get parent, list children, create/unlink)<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_manage_subtickets</code> permission (requires Subticket Manager Plugin)</span></li><li style="margin: 5px 0;">✓ <strong>POST /api/tickets/:number/reply.json</strong> - Reply to the customer (public reply, sends the reply email)<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_reply_tickets</code> permission and the "Reply as Agent" setting</span></li><li style="margin: 5px 0;">✓ <strong>/api/tickets/tasks...</strong> - Read, search, create, update (edit, assign, transfer, due date, close/reopen, link to a ticket, notes) and delete tasks<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_create_tasks</code>, <code>can_update_tasks</code>, <code>can_read_tasks</code>, <code>can_search_tasks</code>, <code>can_delete_tasks</code>; changes also need the "Tasks as Agent" setting</span></li><li style="margin: 5px 0;">✓ <strong>/api/kb/...</strong> - List, create and change FAQ categories; search, read, create and change FAQ articles, including internal/public/featured. Nothing is deleted. Friendly /kb/&lt;slug&gt; URLs are read from the root .htaccess<br><span style="color: #666; font-size: 11px;">Controlled by: <code>can_read_kb</code>, <code>can_write_kb</code></span></li></ul><p style="margin: 15px 0 0 0; padding: 10px; background: #fff3e0; border-left: 3px solid #ff9800; font-size: 13px;"><strong>⚠ Important:</strong> Access to these endpoints is controlled individually per API Key using the permissions below.</p></div>'
                 )
             )),
 
@@ -75,7 +96,8 @@ class ApiEndpointsConfig extends PluginConfig {
             )),
 
             'api_key_permissions_table' => new class extends FreeTextField {
-                function __construct() {
+                public function __construct()
+                {
                     parent::__construct(array(
                         'id' => 'api_key_permissions_table',
                         'label' => '',
@@ -86,13 +108,38 @@ class ApiEndpointsConfig extends PluginConfig {
                     ));
                 }
 
-                function getConfiguration() {
+                public function getConfiguration()
+                {
                     // Generate table HTML dynamically on each render (not cached)
                     $config = parent::getConfiguration();
                     $config['content'] = ApiEndpointsConfig::renderApiKeyPermissionsTable();
                     return $config;
                 }
             },
+
+            // Section: Customer Replies
+            'section_reply' => new SectionBreakField(array(
+                'label' => $__('Customer Replies'),
+            )),
+
+            'reply_agent' => self::agentField(
+                'reply_agent',
+                $__('Reply as Agent'),
+                $__('Agent that replies posted via POST /api/tickets/:number/reply.json are sent as. The agent must be allowed to reply in the ticket\'s department. "Off" disables the endpoint, regardless of the can_reply_tickets permission.'),
+                $__('Off: no customer replies')
+            ),
+
+            // Section: Tasks
+            'section_tasks' => new SectionBreakField(array(
+                'label' => $__('Tasks'),
+            )),
+
+            'task_agent' => self::agentField(
+                'task_agent',
+                $__('Tasks as Agent'),
+                $__('Agent that tasks are created and changed as via the task endpoints. osTicket applies this agent\'s role in the task\'s department (create, edit, assign, transfer, close, delete). "Off" disables all task changes; reading and searching tasks only need the API key permissions.'),
+                $__('Off: no task changes')
+            ),
 
             // Section: Markdown Integration
             'section_markdown' => new SectionBreakField(array(
@@ -107,56 +154,6 @@ class ApiEndpointsConfig extends PluginConfig {
                 ),
                 'default' => false // Lenient by default
             )),
-
-            // Section: Customer Replies
-            'section_reply' => new SectionBreakField(array(
-                'label' => $__('Customer Replies'),
-            )),
-
-            // Stores the agent's username. The agent list is loaded only when
-            // the choices are needed (form render, save): PluginConfig builds
-            // these fields on every request, the API calls included.
-            'reply_agent' => new class(array(
-                'id' => 'reply_agent',
-                'label' => $__('Reply as Agent'),
-                'configuration' => array(
-                    'desc' => $__('Agent that replies posted via POST /api/tickets-reply.php are sent as. The agent must be allowed to reply in the ticket\'s department. "Off" disables the endpoint, regardless of the can_reply_tickets permission.'),
-                    'prompt' => $__('Off: no customer replies')
-                ),
-                'default' => '',
-                'required' => false
-            )) extends ChoiceField {
-                function getChoices($verbose = false, $options = array()) {
-                    if ($this->_choices === null) {
-                        $this->_choices = ApiEndpointsConfig::activeAgentChoices();
-                    }
-                    return $this->_choices;
-                }
-            },
-
-            // Section: Tasks
-            'section_tasks' => new SectionBreakField(array(
-                'label' => $__('Tasks'),
-            )),
-
-            // Same lazy agent list as reply_agent
-            'task_agent' => new class(array(
-                'id' => 'task_agent',
-                'label' => $__('Tasks as Agent'),
-                'configuration' => array(
-                    'desc' => $__('Agent that tasks are created and changed as via the task endpoints. osTicket applies this agent\'s role in the task\'s department (create, edit, assign, transfer, close, delete). "Off" disables all task changes; reading and searching tasks only need the API key permissions.'),
-                    'prompt' => $__('Off: no task changes')
-                ),
-                'default' => '',
-                'required' => false
-            )) extends ChoiceField {
-                function getChoices($verbose = false, $options = array()) {
-                    if ($this->_choices === null) {
-                        $this->_choices = ApiEndpointsConfig::activeAgentChoices();
-                    }
-                    return $this->_choices;
-                }
-            },
 
             // Installed version (for auto-update tracking)
             'installed_version' => new TextboxField(array(
@@ -175,6 +172,46 @@ class ApiEndpointsConfig extends PluginConfig {
     }
 
     /**
+     * Dropdown of the active agents; stores the agent's username
+     *
+     * The agent list is loaded only when the choices are needed (form
+     * render, save): PluginConfig builds these fields on every request, the
+     * API calls included.
+     *
+     * @param string $id Setting key
+     * @param string $label Label
+     * @param string $description Help text
+     * @param string $prompt Text of the empty choice, which turns the feature off
+     * @return ChoiceField
+     */
+    private static function agentField($id, $label, $description, $prompt)
+    {
+        return new class (array(
+            'id' => $id,
+            'label' => $label,
+            'configuration' => array(
+                'desc' => $description,
+                'prompt' => $prompt
+            ),
+            'default' => '',
+            'required' => false
+        )) extends ChoiceField {
+            /**
+             * @param bool $verbose
+             * @param array<string, mixed> $options
+             * @return array<string, string>
+             */
+            public function getChoices($verbose = false, $options = array())
+            {
+                if ($this->_choices === null) {
+                    $this->_choices = ApiEndpointsConfig::activeAgentChoices();
+                }
+                return $this->_choices;
+            }
+        };
+    }
+
+    /**
      * Active agents for the "Reply as Agent" and "Tasks as Agent" dropdowns
      *
      * Keyed by username, which is what the endpoints look up.
@@ -182,7 +219,8 @@ class ApiEndpointsConfig extends PluginConfig {
      *
      * @return array<string, string> username => "Name (username)"
      */
-    static function activeAgentChoices() {
+    public static function activeAgentChoices()
+    {
         $choices = array();
         try {
             $agents = Staff::objects()
@@ -202,61 +240,20 @@ class ApiEndpointsConfig extends PluginConfig {
     }
 
     /**
-     * Task permissions: column => [form field, label, endpoint]
+     * The permissions whose column is in the API key table
      *
-     * Single source for the task checkboxes, their saving and the
-     * column whitelist.
+     * osTicket's own column always exists; the plugin's columns are missing
+     * until the upgrade has added them.
      *
-     * @return array<string, array{0: string, 1: string, 2: string}>
+     * @return list<Permission> In table order
      */
-    static function taskPermissions() {
-        return array(
-            'can_create_tasks' => array('api_key_task_create_permissions', 'Create Tasks', 'POST /tickets-tasks-create'),
-            'can_update_tasks' => array('api_key_task_update_permissions', 'Update Tasks', 'PATCH /tickets-tasks-update/:number'),
-            'can_read_tasks' => array('api_key_task_read_permissions', 'Read Tasks', 'GET /tickets-tasks-get/:number'),
-            'can_search_tasks' => array('api_key_task_search_permissions', 'Search Tasks', 'GET /tickets-tasks-search'),
-            'can_delete_tasks' => array('api_key_task_delete_permissions', 'Delete Tasks', 'DELETE /tickets-tasks-delete/:number'),
-        );
-    }
-
-    /**
-     * Knowledge base permissions: column => [form field, label, endpoint]
-     *
-     * @return array<string, array{0: string, 1: string, 2: string}>
-     */
-    static function kbPermissions() {
-        return array(
-            'can_read_kb' => array('api_key_kb_read_permissions', 'Read Knowledge Base', 'GET /kb-categories-list, /kb-faq-search, /kb-faq-get/:id'),
-            'can_write_kb' => array('api_key_kb_write_permissions', 'Change Knowledge Base', 'POST/PATCH /kb-categories-*, /kb-faq-create, /kb-faq-update/:id (no delete)'),
-        );
-    }
-
-    /**
-     * Task and knowledge base permissions (rendered, saved and
-     * whitelisted the same way)
-     *
-     * @return array<string, array{0: string, 1: string, 2: string}>
-     */
-    static function extraPermissions() {
-        return array_merge(self::taskPermissions(), self::kbPermissions());
-    }
-
-    /**
-     * Get list of allowed permission columns for validation
-     *
-     * @return array List of allowed column names
-     */
-    private function getAllowedPermissionColumns() {
-        return array_merge(array(
-            'can_create_tickets',
-            'can_update_tickets',
-            'can_read_tickets',
-            'can_search_tickets',
-            'can_delete_tickets',
-            'can_read_stats',
-            'can_manage_subtickets',
-            'can_reply_tickets'
-        ), array_keys(self::extraPermissions()));
+    private static function availablePermissions(): array
+    {
+        return array_values(array_filter(
+            Permission::cases(),
+            fn(Permission $permission) => $permission->isCoreColumn()
+                || self::columnExists($permission->value)
+        ));
     }
 
     /**
@@ -265,31 +262,10 @@ class ApiEndpointsConfig extends PluginConfig {
      * @param string $columnName Column name to check
      * @return bool True if column exists
      */
-    private function columnExists($columnName) {
-        return self::columnExistsStatic($columnName);
-    }
-
-    /**
-     * Static version: Check if a column exists in the API key table
-     *
-     * @param string $columnName Column name to check
-     * @return bool True if column exists
-     */
-    private static function columnExistsStatic($columnName) {
-        // Get allowed columns statically
-        $allowedColumns = array_merge(array(
-            'can_create_tickets',
-            'can_update_tickets',
-            'can_read_tickets',
-            'can_search_tickets',
-            'can_delete_tickets',
-            'can_read_stats',
-            'can_manage_subtickets',
-            'can_reply_tickets'
-        ), array_keys(self::extraPermissions()));
-
+    private static function columnExists($columnName)
+    {
         // Validate column name against whitelist
-        if (!in_array($columnName, $allowedColumns)) {
+        if (!in_array($columnName, Permission::columnNames(), true)) {
             return false;
         }
 
@@ -304,113 +280,50 @@ class ApiEndpointsConfig extends PluginConfig {
     }
 
     /**
+     * Name of a permission's checkbox array in the permission table
+     *
+     * @param Permission $permission
+     * @return string
+     */
+    private static function checkboxName(Permission $permission)
+    {
+        return 'api_key_' . $permission->formKey() . '_permissions';
+    }
+
+    /**
      * Pre-save validation and processing
      *
      * @param array $config Configuration array (by reference)
      * @param array $errors Errors array (by reference)
      * @return bool True if valid
      */
-    function pre_save(&$config = [], &$errors = []) {
+    public function pre_save(&$config = [], &$errors = [])
+    {
         // Handle API Key permissions from $_POST (not in $config because FreeTextField doesn't register fields)
-        $taskPermissionPosted = false;
-        foreach (self::extraPermissions() as $taskField) {
-            if (isset($_POST[$taskField[0]])) {
-                $taskPermissionPosted = true;
-            }
-        }
-        if (isset($_POST['api_key_create_permissions']) || isset($_POST['api_key_update_permissions']) || isset($_POST['api_key_read_permissions']) || isset($_POST['api_key_search_permissions']) || isset($_POST['api_key_delete_permissions']) || isset($_POST['api_key_subticket_permissions']) || isset($_POST['api_key_reply_permissions']) || $taskPermissionPosted) {
-            // Check which permission columns exist using helper method
-            $hasUpdateColumn = $this->columnExists('can_update_tickets');
-            $hasReadColumn = $this->columnExists('can_read_tickets');
-            $hasSearchColumn = $this->columnExists('can_search_tickets');
-            $hasDeleteColumn = $this->columnExists('can_delete_tickets');
-            $hasStatsColumn = $this->columnExists('can_read_stats');
-            $hasSubticketColumn = $this->columnExists('can_manage_subtickets');
-            $hasReplyColumn = $this->columnExists('can_reply_tickets');
-            $taskColumns = array();
-            foreach (self::extraPermissions() as $column => $taskField) {
-                if ($this->columnExists($column)) {
-                    $taskColumns[$column] = $taskField[0];
-                }
-            }
+        if (isset($_POST[self::PERMISSIONS_FORM_MARKER])) {
+            $permissions = self::availablePermissions();
 
-            // Get all API keys
-            $result = db_query('SELECT id FROM ' . API_KEY_TABLE);
+            // Only keys shown in the form; a key created after the form was
+            // opened keeps its permissions
+            $shownKeyIds = array_values(array_unique(array_filter(
+                array_map('intval', array_filter(
+                    (array)($_POST[self::PERMISSIONS_SHOWN_KEYS] ?? []),
+                    'is_scalar'
+                )),
+                fn(int $id) => $id > 0
+            )));
 
-            $createPermissions = isset($_POST['api_key_create_permissions'])
-                ? $_POST['api_key_create_permissions']
-                : array();
-            $updatePermissions = isset($_POST['api_key_update_permissions'])
-                ? $_POST['api_key_update_permissions']
-                : array();
-            $readPermissions = isset($_POST['api_key_read_permissions'])
-                ? $_POST['api_key_read_permissions']
-                : array();
-            $searchPermissions = isset($_POST['api_key_search_permissions'])
-                ? $_POST['api_key_search_permissions']
-                : array();
-            $deletePermissions = isset($_POST['api_key_delete_permissions'])
-                ? $_POST['api_key_delete_permissions']
-                : array();
-            $statsPermissions = isset($_POST['api_key_stats_permissions'])
-                ? $_POST['api_key_stats_permissions']
-                : array();
-            $subticketPermissions = isset($_POST['api_key_subticket_permissions'])
-                ? $_POST['api_key_subticket_permissions']
-                : array();
-
-            $replyPermissions = isset($_POST['api_key_reply_permissions'])
-                ? $_POST['api_key_reply_permissions']
-                : array();
-
-            while ($row = db_fetch_array($result)) {
-                $apiKeyId = (int)$row['id'];
-
-                // Check if permissions are set for this API key (checkbox was checked)
-                $canCreate = isset($createPermissions[$apiKeyId]) ? 1 : 0;
-                $canUpdate = isset($updatePermissions[$apiKeyId]) ? 1 : 0;
-                $canRead = isset($readPermissions[$apiKeyId]) ? 1 : 0;
-                $canSearch = isset($searchPermissions[$apiKeyId]) ? 1 : 0;
-                $canDelete = isset($deletePermissions[$apiKeyId]) ? 1 : 0;
-                $canStats = isset($statsPermissions[$apiKeyId]) ? 1 : 0;
-                $canSubticket = isset($subticketPermissions[$apiKeyId]) ? 1 : 0;
-                $canReply = isset($replyPermissions[$apiKeyId]) ? 1 : 0;
-
-                // Build UPDATE SQL with validated columns and escaped values
-                // Using backticks for column names and casting values to int for SQL safety
+            foreach ($shownKeyIds as $apiKeyId) {
+                // A cleared checkbox is not sent and is saved as revoked.
+                // Column names come from the Permission enum, values are ints.
                 $setClauses = array();
-
-                // Always update can_create_tickets (it should always exist)
-                $setClauses[] = sprintf('`can_create_tickets` = %d', (int)$canCreate);
-
-                // Add other columns only if they exist (validated through whitelist)
-                if ($hasUpdateColumn) {
-                    $setClauses[] = sprintf('`can_update_tickets` = %d', (int)$canUpdate);
-                }
-                if ($hasReadColumn) {
-                    $setClauses[] = sprintf('`can_read_tickets` = %d', (int)$canRead);
-                }
-                if ($hasSearchColumn) {
-                    $setClauses[] = sprintf('`can_search_tickets` = %d', (int)$canSearch);
-                }
-                if ($hasDeleteColumn) {
-                    $setClauses[] = sprintf('`can_delete_tickets` = %d', (int)$canDelete);
-                }
-                if ($hasStatsColumn) {
-                    $setClauses[] = sprintf('`can_read_stats` = %d', (int)$canStats);
-                }
-                if ($hasSubticketColumn) {
-                    $setClauses[] = sprintf('`can_manage_subtickets` = %d', (int)$canSubticket);
-                }
-
-                if ($hasReplyColumn) {
-                    $setClauses[] = sprintf('`can_reply_tickets` = %d', (int)$canReply);
-                }
-
-                // Column names come from extraPermissions() and exist (checked above)
-                foreach ($taskColumns as $column => $field) {
-                    $granted = isset($_POST[$field]) && is_array($_POST[$field]) && isset($_POST[$field][$apiKeyId]);
-                    $setClauses[] = sprintf('`%s` = %d', $column, $granted ? 1 : 0);
+                foreach ($permissions as $permission) {
+                    $checked = (array)($_POST[self::checkboxName($permission)] ?? []);
+                    $setClauses[] = sprintf(
+                        '`%s` = %d',
+                        $permission->value,
+                        isset($checked[$apiKeyId]) ? 1 : 0
+                    );
                 }
 
                 // Execute UPDATE with properly validated and escaped values
@@ -432,39 +345,20 @@ class ApiEndpointsConfig extends PluginConfig {
     /**
      * Render API Key Permissions Table
      *
-     * Displays all API keys with their permissions as checkboxes.
-     * The can_update_tickets permission is editable, while can_create_tickets
-     * is shown as read-only for reference.
+     * Displays all API keys with one checkbox per permission (Permission
+     * enum) whose column exists in the API key table.
      *
      * @return string HTML table with API key permissions
      */
-    static function renderApiKeyPermissionsTable() {
-        // Check which permission columns exist using secure helper method
-        $hasUpdateColumn = self::columnExistsStatic('can_update_tickets');
-        $hasReadColumn = self::columnExistsStatic('can_read_tickets');
-        $hasSearchColumn = self::columnExistsStatic('can_search_tickets');
-        $hasDeleteColumn = self::columnExistsStatic('can_delete_tickets');
-        $hasStatsColumn = self::columnExistsStatic('can_read_stats');
-        $hasSubticketColumn = self::columnExistsStatic('can_manage_subtickets');
-        $hasReplyColumn = self::columnExistsStatic('can_reply_tickets');
+    public static function renderApiKeyPermissionsTable()
+    {
+        // Only permissions whose column exists (whitelisted by the enum)
+        $permissions = self::availablePermissions();
 
-        // Query all API keys (conditionally include columns)
-        $columns = 'id, ipaddr, apikey, isactive, can_create_tickets';
-        if ($hasUpdateColumn) $columns .= ', can_update_tickets';
-        if ($hasReadColumn) $columns .= ', can_read_tickets';
-        if ($hasSearchColumn) $columns .= ', can_search_tickets';
-        if ($hasDeleteColumn) $columns .= ', can_delete_tickets';
-        if ($hasStatsColumn) $columns .= ', can_read_stats';
-        if ($hasSubticketColumn) $columns .= ', can_manage_subtickets';
-        if ($hasReplyColumn) $columns .= ', can_reply_tickets';
-        $taskColumns = array();
-        foreach (self::extraPermissions() as $column => $taskField) {
-            if (self::columnExistsStatic($column)) {
-                $taskColumns[$column] = $taskField;
-                $columns .= ', ' . $column;
-            }
-        }
-        $columns .= ', created, updated';
+        // Query all API keys with the existing permission columns
+        $columns = 'id, ipaddr, apikey, isactive, '
+            . implode(', ', array_map(fn(Permission $p) => $p->value, $permissions))
+            . ', created, updated';
 
         $sql = "SELECT $columns FROM " . API_KEY_TABLE . " ORDER BY created DESC";
         $result = db_query($sql);
@@ -528,22 +422,16 @@ class ApiEndpointsConfig extends PluginConfig {
             $apiKeyFull = htmlspecialchars($row['apikey']);
             $apiKeyTruncated = substr($apiKeyFull, 0, 8) . '...' . substr($apiKeyFull, -8);
             $isActive = (int)$row['isactive'];
-            $canCreate = (int)$row['can_create_tickets'];
-            $canUpdate = ($hasUpdateColumn && isset($row['can_update_tickets'])) ? (int)$row['can_update_tickets'] : 0;
-            $canRead = ($hasReadColumn && isset($row['can_read_tickets'])) ? (int)$row['can_read_tickets'] : 0;
-            $canSearch = ($hasSearchColumn && isset($row['can_search_tickets'])) ? (int)$row['can_search_tickets'] : 0;
-            $canDelete = ($hasDeleteColumn && isset($row['can_delete_tickets'])) ? (int)$row['can_delete_tickets'] : 0;
-            $canStats = ($hasStatsColumn && isset($row['can_read_stats'])) ? (int)$row['can_read_stats'] : 0;
-            $canSubticket = ($hasSubticketColumn && isset($row['can_manage_subtickets'])) ? (int)$row['can_manage_subtickets'] : 0;
-            $canReply = ($hasReplyColumn && isset($row['can_reply_tickets'])) ? (int)$row['can_reply_tickets'] : 0;
             $created = htmlspecialchars($row['created']);
 
             $statusClass = $isActive ? 'status-active' : 'status-inactive';
             $statusText = $isActive ? 'Active' : 'Inactive';
 
-            // Main row
+            // Main row; the hidden field marks the key as shown in this form
             $html .= '<tr class="main-row" onclick="togglePermissions(' . $apiKeyId . ')">';
-            $html .= '<td>' . $ipAddr . '</td>';
+            $html .= '<td>' . $ipAddr
+                . '<input type="hidden" name="' . self::PERMISSIONS_SHOWN_KEYS . '[]" value="' . $apiKeyId . '" />'
+                . '</td>';
             $html .= '<td><span class="api-key-truncated" title="' . $apiKeyFull . '">' . $apiKeyTruncated . '</span></td>';
             $html .= '<td><span class="' . $statusClass . '">' . $statusText . '</span></td>';
             $html .= '<td>' . $created . '</td>';
@@ -558,120 +446,16 @@ class ApiEndpointsConfig extends PluginConfig {
             $html .= '<strong style="display: block; margin-bottom: 12px;">API Endpoint Permissions:</strong>';
             $html .= '<div class="permissions-grid">';
 
-            // Permission: Create Tickets
-            $html .= '<div class="permission-item">';
-            $html .= '<input type="checkbox" name="api_key_create_permissions[' . $apiKeyId . ']" ' .
-                     'value="1" class="permission-checkbox" id="create_' . $apiKeyId . '" ' .
-                     ($canCreate ? 'checked' : '') . ' />';
-            $html .= '<label for="create_' . $apiKeyId . '">';
-            $html .= '<strong>Create Tickets</strong>';
-            $html .= '<span class="permission-endpoint">POST /tickets</span>';
-            $html .= '</label>';
-            $html .= '</div>';
-
-            // Permission: Update Tickets (only if column exists)
-            if ($hasUpdateColumn) {
+            foreach ($permissions as $permission) {
+                $id = $permission->formKey() . '_' . $apiKeyId;
+                $checked = !empty($row[$permission->value]);
                 $html .= '<div class="permission-item">';
-                $html .= '<input type="checkbox" name="api_key_update_permissions[' . $apiKeyId . ']" ' .
-                         'value="1" class="permission-checkbox" id="update_' . $apiKeyId . '" ' .
-                         ($canUpdate ? 'checked' : '') . ' />';
-                $html .= '<label for="update_' . $apiKeyId . '">';
-                $html .= '<strong>Update Tickets</strong>';
-                $html .= '<span class="permission-endpoint">PATCH /tickets/:id</span>';
-                $html .= '</label>';
-                $html .= '</div>';
-            }
-
-            // Permission: Read Tickets (only if column exists)
-            if ($hasReadColumn) {
-                $html .= '<div class="permission-item">';
-                $html .= '<input type="checkbox" name="api_key_read_permissions[' . $apiKeyId . ']" ' .
-                         'value="1" class="permission-checkbox" id="read_' . $apiKeyId . '" ' .
-                         ($canRead ? 'checked' : '') . ' />';
-                $html .= '<label for="read_' . $apiKeyId . '">';
-                $html .= '<strong>Read Tickets</strong>';
-                $html .= '<span class="permission-endpoint">GET /tickets/:number</span>';
-                $html .= '</label>';
-                $html .= '</div>';
-            }
-
-            // Permission: Search Tickets (only if column exists)
-            if ($hasSearchColumn) {
-                $html .= '<div class="permission-item">';
-                $html .= '<input type="checkbox" name="api_key_search_permissions[' . $apiKeyId . ']" ' .
-                         'value="1" class="permission-checkbox" id="search_' . $apiKeyId . '" ' .
-                         ($canSearch ? 'checked' : '') . ' />';
-                $html .= '<label for="search_' . $apiKeyId . '">';
-                $html .= '<strong>Search Tickets</strong>';
-                $html .= '<span class="permission-endpoint">GET /tickets/search</span>';
-                $html .= '</label>';
-                $html .= '</div>';
-            }
-
-            // Permission: Delete Tickets (only if column exists)
-            if ($hasDeleteColumn) {
-                $html .= '<div class="permission-item">';
-                $html .= '<input type="checkbox" name="api_key_delete_permissions[' . $apiKeyId . ']" ' .
-                         'value="1" class="permission-checkbox" id="delete_' . $apiKeyId . '" ' .
-                         ($canDelete ? 'checked' : '') . ' />';
-                $html .= '<label for="delete_' . $apiKeyId . '">';
-                $html .= '<strong>Delete Tickets</strong>';
-                $html .= '<span class="permission-endpoint">DELETE /tickets/:number</span>';
-                $html .= '</label>';
-                $html .= '</div>';
-            }
-
-            // Permission: Read Stats (only if column exists)
-            if ($hasStatsColumn) {
-                $html .= '<div class="permission-item">';
-                $html .= '<input type="checkbox" name="api_key_stats_permissions[' . $apiKeyId . ']" ' .
-                         'value="1" class="permission-checkbox" id="stats_' . $apiKeyId . '" ' .
-                         ($canStats ? 'checked' : '') . ' />';
-                $html .= '<label for="stats_' . $apiKeyId . '">';
-                $html .= '<strong>Read Stats</strong>';
-                $html .= '<span class="permission-endpoint">GET /tickets-stats</span>';
-                $html .= '</label>';
-                $html .= '</div>';
-            }
-
-            // Permission: Manage Subtickets (only if column exists)
-            // Note: Always show checkbox, plugin check happens at API request time
-            if ($hasSubticketColumn) {
-                $html .= '<div class="permission-item">';
-                $html .= '<input type="checkbox" name="api_key_subticket_permissions[' . $apiKeyId . ']" ' .
-                         'value="1" class="permission-checkbox" id="subticket_' . $apiKeyId . '" ' .
-                         ($canSubticket ? 'checked' : '') . ' />';
-                $html .= '<label for="subticket_' . $apiKeyId . '">';
-                $html .= '<strong>Manage Subtickets</strong>';
-                $html .= '<span class="permission-endpoint">Subticket Operations</span>';
-                $html .= '</label>';
-                $html .= '</div>';
-            }
-
-            // Permission: Reply to Customers (only if column exists)
-            // Sends an email to the customer, so it is never implied by Update Tickets
-            if ($hasReplyColumn) {
-                $html .= '<div class="permission-item">';
-                $html .= '<input type="checkbox" name="api_key_reply_permissions[' . $apiKeyId . ']" ' .
-                         'value="1" class="permission-checkbox" id="reply_' . $apiKeyId . '" ' .
-                         ($canReply ? 'checked' : '') . ' />';
-                $html .= '<label for="reply_' . $apiKeyId . '">';
-                $html .= '<strong>Reply to Customers</strong>';
-                $html .= '<span class="permission-endpoint">POST /tickets-reply/:number (emails the customer)</span>';
-                $html .= '</label>';
-                $html .= '</div>';
-            }
-
-            // Permissions: Tasks (only columns that exist)
-            foreach ($taskColumns as $column => list($field, $label, $endpoint)) {
-                $checkboxId = $column . '_' . $apiKeyId;
-                $html .= '<div class="permission-item">';
-                $html .= '<input type="checkbox" name="' . $field . '[' . $apiKeyId . ']" ' .
-                         'value="1" class="permission-checkbox" id="' . $checkboxId . '" ' .
-                         (!empty($row[$column]) ? 'checked' : '') . ' />';
-                $html .= '<label for="' . $checkboxId . '">';
-                $html .= '<strong>' . $label . '</strong>';
-                $html .= '<span class="permission-endpoint">' . $endpoint . '</span>';
+                $html .= '<input type="checkbox" name="' . self::checkboxName($permission) . '[' . $apiKeyId . ']" '
+                    . 'value="1" class="permission-checkbox" id="' . $id . '" '
+                    . ($checked ? 'checked' : '') . ' />';
+                $html .= '<label for="' . $id . '">';
+                $html .= '<strong>' . htmlspecialchars($permission->label()) . '</strong>';
+                $html .= '<span class="permission-endpoint">' . htmlspecialchars($permission->endpoint()) . '</span>';
                 $html .= '</label>';
                 $html .= '</div>';
             }
@@ -682,6 +466,7 @@ class ApiEndpointsConfig extends PluginConfig {
         }
 
         $html .= '</tbody></table>';
+        $html .= '<input type="hidden" name="' . self::PERMISSIONS_FORM_MARKER . '" value="1" />';
 
         $html .= '</div>'; // Close wrapper div
 

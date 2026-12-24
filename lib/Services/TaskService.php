@@ -1,4 +1,5 @@
 <?php
+
 /**
  * Task Service
  *
@@ -12,7 +13,30 @@
 
 declare(strict_types=1);
 
+namespace ApiEndpoints\Services;
+
 require_once __DIR__ . '/TicketValidatorService.php';
+require_once __DIR__ . '/../Exceptions.php';
+
+use ApiEndpoints\Exceptions\ApiException;
+use ApiEndpoints\Exceptions\ForbiddenException;
+use ApiEndpoints\Exceptions\NotFoundException;
+use ApiEndpoints\Exceptions\ValidationException;
+use AssignmentForm;
+use Dept;
+use HtmlThreadEntryBody;
+use ObjectModel;
+use Q;
+use RuntimeException;
+use SqlFunction;
+use Staff;
+use Task;
+use TaskForm;
+use TaskModel;
+use Team;
+use TextThreadEntryBody;
+use Ticket;
+use TransferForm;
 
 class TaskService
 {
@@ -34,6 +58,12 @@ class TaskService
         'number' => 'number',
     ];
 
+    /** Search parameters; each takes a single value */
+    private const SEARCH_PARAMETERS = [
+        'ticket', 'status', 'departmentId', 'staffId', 'teamId', 'unassigned',
+        'overdue', 'standalone', 'query', 'limit', 'offset', 'sort', 'order',
+    ];
+
     private TicketValidatorService $validator;
 
     public function __construct()
@@ -48,24 +78,26 @@ class TaskService
     /**
      * Look up a task by its number
      *
-     * @throws Exception If the number is malformed (400) or unknown (404)
+     * @throws ApiException If the number is malformed (400) or unknown (404)
      */
     public function lookupTask(string $number): Task
     {
         $number = trim($number);
         if ($number === '' || !preg_match('/^[A-Za-z0-9-]{1,20}$/', $number)) {
-            throw new Exception('Invalid task number', 400);
+            throw new ValidationException('Invalid task number');
         }
 
         $task = Task::lookup(['number' => $number]);
         if (!$task) {
-            throw new Exception('Task not found', 404);
+            throw new NotFoundException('Task not found');
         }
         return $task;
     }
 
     /**
      * Task with details and thread
+     *
+     * @return array<string, mixed>
      */
     public function getTask(string $number): array
     {
@@ -76,6 +108,7 @@ class TaskService
      * Build the task response
      *
      * @param bool $withThread Include description, notes and updates
+     * @return array<string, mixed>
      */
     public function buildTaskResponse(Task $task, bool $withThread): array
     {
@@ -133,6 +166,8 @@ class TaskService
 
     /**
      * Description (M), internal notes (N) and updates (R) of a task
+     *
+     * @return list<array<string, mixed>>
      */
     private function getThreadEntries(Task $task): array
     {
@@ -185,12 +220,20 @@ class TaskService
     /**
      * Search tasks
      *
-     * @param array $params ticket, status (open|closed|all), departmentId,
+     * @param array<string|int, mixed> $params ticket, status (open|closed|all), departmentId,
      *   staffId, teamId, unassigned, overdue, standalone, query, limit,
      *   offset, sort, order
+     *
+     * @return array<string, mixed>
      */
     public function searchTasks(array $params): array
     {
+        foreach (self::SEARCH_PARAMETERS as $name) {
+            if (isset($params[$name]) && !is_scalar($params[$name])) {
+                throw new ValidationException("Invalid value for parameter '$name'");
+            }
+        }
+
         $tasks = Task::objects();
 
         $status = strtolower(trim((string)($params['status'] ?? 'open')));
@@ -204,7 +247,7 @@ class TaskService
             case 'all':
                 break;
             default:
-                throw new Exception('status must be one of: open, closed, all', 400);
+                throw new ValidationException('status must be one of: open, closed, all');
         }
 
         if (isset($params['ticket']) && trim((string)$params['ticket']) !== '') {
@@ -236,7 +279,7 @@ class TaskService
         $query = trim((string)($params['query'] ?? ''));
         if ($query !== '') {
             if (mb_strlen($query) > 100) {
-                throw new Exception('query exceeds 100 characters', 400);
+                throw new ValidationException('query exceeds 100 characters');
             }
             $tasks->filter(Q::any([
                 'number__startswith' => $query,
@@ -249,11 +292,11 @@ class TaskService
 
         $sort = strtolower((string)($params['sort'] ?? 'created'));
         if (!isset(self::SORT_FIELDS[$sort])) {
-            throw new Exception('sort must be one of: ' . implode(', ', array_keys(self::SORT_FIELDS)), 400);
+            throw new ValidationException('sort must be one of: ' . implode(', ', array_keys(self::SORT_FIELDS)));
         }
         $order = strtolower((string)($params['order'] ?? 'desc'));
         if (!in_array($order, ['asc', 'desc'], true)) {
-            throw new Exception('order must be asc or desc', 400);
+            throw new ValidationException('order must be asc or desc');
         }
 
         $total = $tasks->count();
@@ -281,8 +324,10 @@ class TaskService
     /**
      * Create a task, standalone or linked to a ticket
      *
-     * @param array $data title (required), description, format,
+     * @param array<string|int, mixed> $data title (required), description, format,
      *   ticketNumber, departmentId, staffId|teamId, dueDate
+     *
+     * @return array<string, mixed>
      */
     public function createTask(Staff $agent, array $data): array
     {
@@ -297,29 +342,30 @@ class TaskService
 
         $ticket = null;
         if (isset($data['ticketNumber']) && $data['ticketNumber'] !== '') {
-            $ticket = $this->lookupTicket((string)$data['ticketNumber']);
+            $ticket = $this->lookupTicket((string)$this->scalarParam($data, 'ticketNumber'));
             if (!$ticket->checkStaffPerm($agent)) {
-                throw new Exception('The task agent has no access to this ticket', 403);
+                throw new ForbiddenException('The task agent has no access to this ticket');
             }
         }
 
         if (isset($data['departmentId']) && $data['departmentId'] !== '') {
-            $dept = Dept::lookup($this->validator->validateDepartmentId($data['departmentId']));
+            $dept = Dept::lookup($this->validator->validateDepartmentId($this->scalarParam($data, 'departmentId')));
         } elseif ($ticket) {
             $dept = $ticket->getDept();
         } else {
-            throw new Exception('departmentId is required for a task without ticket', 400);
+            throw new ValidationException('departmentId is required for a task without ticket');
         }
 
         $role = $agent->getRole($dept);
         if (!$role || !$role->hasPerm(Task::PERM_CREATE)) {
-            throw new Exception('The task agent is not allowed to create tasks in this department', 403);
+            throw new ForbiddenException('The task agent is not allowed to create tasks in this department');
         }
 
         $assignee = $this->assigneeFromData($data);
         if ($assignee && !$role->hasPerm(Task::PERM_ASSIGN)) {
-            throw new Exception('The task agent is not allowed to assign tasks in this department', 403);
+            throw new ForbiddenException('The task agent is not allowed to assign tasks in this department');
         }
+        $this->requireAssignable($assignee, $dept);
         $dueDate = array_key_exists('dueDate', $data) ? $this->dueDate($data['dueDate']) : null;
 
         $vars = [
@@ -344,7 +390,7 @@ class TaskService
         });
 
         if (!$task) {
-            throw new Exception('Failed to create task', 500);
+            throw new RuntimeException('Failed to create task');
         }
 
         if ($dueDate !== null) {
@@ -357,7 +403,7 @@ class TaskService
                 $errors = [];
                 $form = AssignmentForm::instantiate(['assignee' => $assignee]);
                 if (!$task->assign($form, $errors)) {
-                    throw new Exception('Task created, but the assignment failed: ' . $this->errorText($errors), 400);
+                    throw new ValidationException('Task created, but the assignment failed: ' . $this->errorText($errors));
                 }
             });
         }
@@ -384,9 +430,11 @@ class TaskService
      * Every field is optional. All input is validated and every permission
      * is checked before the first change is written.
      *
-     * @param array $data title, departmentId, staffId|teamId, unassign,
+     * @param array<string|int, mixed> $data title, departmentId, staffId|teamId, unassign,
      *   dueDate (null clears), status (open|closed), ticketNumber (null or
      *   "" unlinks), note, noteTitle, response, format, comments, alert
+     *
+     * @return array<string, mixed>
      */
     public function updateTask(Staff $agent, string $number, array $data): array
     {
@@ -398,12 +446,12 @@ class TaskService
 
         $task = $this->lookupTask($number);
         if (!$task->checkStaffPerm($agent)) {
-            throw new Exception('The task agent has no access to this task', 403);
+            throw new ForbiddenException('The task agent has no access to this task');
         }
 
         $alert = $data['alert'] ?? true;
         if (!is_bool($alert)) {
-            throw new Exception('alert must be true or false', 400);
+            throw new ValidationException('alert must be true or false');
         }
         $format = $this->format($data);
         $comments = $this->body($data, 'comments', false);
@@ -422,12 +470,12 @@ class TaskService
         if (array_key_exists('ticketNumber', $data)) {
             $target = ($data['ticketNumber'] === null || $data['ticketNumber'] === '')
                 ? null
-                : $this->lookupTicket((string)$data['ticketNumber']);
+                : $this->lookupTicket((string)$this->scalarParam($data, 'ticketNumber'));
             $current = $this->linkedTicket($task);
             if (($target ? $target->getId() : 0) !== ($current ? (int)$current->getId() : 0)) {
                 $this->requirePerm($agent, $task, Task::PERM_EDIT, 'edit');
                 if ($target && !$target->checkStaffPerm($agent)) {
-                    throw new Exception('The task agent has no access to this ticket', 403);
+                    throw new ForbiddenException('The task agent has no access to this ticket');
                 }
                 $plan['ticket'] = ['from' => $current, 'to' => $target];
             }
@@ -442,7 +490,7 @@ class TaskService
         }
 
         if (isset($data['departmentId']) && $data['departmentId'] !== '') {
-            $deptId = $this->validator->validateDepartmentId($data['departmentId']);
+            $deptId = $this->validator->validateDepartmentId($this->scalarParam($data, 'departmentId'));
             if ($deptId !== (int)$task->getDeptId()) {
                 $this->requirePerm($agent, $task, Task::PERM_TRANSFER, 'transfer');
                 $plan['departmentId'] = $deptId;
@@ -451,15 +499,20 @@ class TaskService
 
         $unassign = $data['unassign'] ?? false;
         if (!is_bool($unassign)) {
-            throw new Exception('unassign must be true or false', 400);
+            throw new ValidationException('unassign must be true or false');
         }
         $assignee = $this->assigneeFromData($data);
         if ($assignee && $unassign) {
-            throw new Exception('Use either staffId/teamId or unassign', 400);
+            throw new ValidationException('Use either staffId/teamId or unassign');
         }
         if ($assignee || $unassign) {
             $this->requirePerm($agent, $task, Task::PERM_ASSIGN, 'assign');
             if ($assignee && $assignee !== $task->getAssigneeId()) {
+                // The department the task ends up in decides who may get it
+                $this->requireAssignable(
+                    $assignee,
+                    isset($plan['departmentId']) ? Dept::lookup($plan['departmentId']) : $task->getDept()
+                );
                 $plan['assign'] = $assignee;
             } elseif ($unassign && ($task->getStaffId() || $task->getTeamId())) {
                 $plan['unassign'] = true;
@@ -468,7 +521,7 @@ class TaskService
 
         if (isset($data['status'])) {
             if (!in_array($data['status'], ['open', 'closed'], true)) {
-                throw new Exception('status must be open or closed', 400);
+                throw new ValidationException('status must be open or closed');
             }
             if ($data['status'] !== ($task->isOpen() ? 'open' : 'closed')) {
                 $this->requirePerm($agent, $task, Task::PERM_CLOSE, 'close or reopen');
@@ -480,7 +533,7 @@ class TaskService
         if ($note !== null) {
             $noteTitle = $data['noteTitle'] ?? 'API Update';
             if (!is_string($noteTitle) || mb_strlen($noteTitle) > 255) {
-                throw new Exception('noteTitle must be a string of at most 255 characters', 400);
+                throw new ValidationException('noteTitle must be a string of at most 255 characters');
             }
             $plan['note'] = [$noteTitle, $note];
         }
@@ -509,7 +562,7 @@ class TaskService
                 if ($plan['dueDate'] === null || strtotime($plan['dueDate']) > time()) {
                     $task->flags &= ~TaskModel::ISOVERDUE;
                 }
-                $task->updated = SqlFunction::NOW();
+                $task->updated = new SqlFunction('NOW');
                 $task->save();
                 $task->logEvent('edited', ['duedate' => [$previous, $plan['dueDate']]]);
             }
@@ -520,7 +573,7 @@ class TaskService
                     'comments' => $comments ?? '',
                 ]);
                 if (!$task->transfer($form, $errors, $alert)) {
-                    throw new Exception('Transfer failed: ' . $this->errorText($errors), 400);
+                    throw new ValidationException('Transfer failed: ' . $this->errorText($errors));
                 }
             }
 
@@ -530,7 +583,7 @@ class TaskService
                     'comments' => $comments ?? '',
                 ]);
                 if (!$task->assign($form, $errors, $alert)) {
-                    throw new Exception('Assignment failed: ' . $this->errorText($errors), 400);
+                    throw new ValidationException('Assignment failed: ' . $this->errorText($errors));
                 }
             }
 
@@ -547,7 +600,7 @@ class TaskService
 
             if (isset($plan['status'])) {
                 if (!$task->setStatus($plan['status'], $comments ?? '', $errors)) {
-                    throw new Exception('Status change failed: ' . $this->errorText($errors), 400);
+                    throw new ValidationException('Status change failed: ' . $this->errorText($errors));
                 }
             }
 
@@ -556,7 +609,7 @@ class TaskService
                 $this->withBody($noteText, $format, function ($body) use ($task, $agent, $noteTitle, $alert) {
                     $errors = [];
                     if (!$task->postNote(['note' => $body, 'title' => $noteTitle], $errors, $agent, $alert)) {
-                        throw new Exception('Failed to post note: ' . $this->errorText($errors), 400);
+                        throw new ValidationException('Failed to post note: ' . $this->errorText($errors));
                     }
                 });
             }
@@ -566,7 +619,7 @@ class TaskService
                     $errors = [];
                     $vars = ['response' => $body, 'poster' => $agent, 'staffId' => $agent->getId()];
                     if (!$task->postReply($vars, $errors, $alert)) {
-                        throw new Exception('Failed to post update: ' . $this->errorText($errors), 400);
+                        throw new ValidationException('Failed to post update: ' . $this->errorText($errors));
                     }
                 });
             }
@@ -584,13 +637,13 @@ class TaskService
     /**
      * Delete a task with its thread and form data
      *
-     * @return array Number and title of the deleted task
+     * @return array<string, mixed> Number and title of the deleted task
      */
     public function deleteTask(Staff $agent, string $number, ?string $comments = null): array
     {
         $task = $this->lookupTask($number);
         if (!$task->checkStaffPerm($agent)) {
-            throw new Exception('The task agent has no access to this task', 403);
+            throw new ForbiddenException('The task agent has no access to this task');
         }
         $this->requirePerm($agent, $task, Task::PERM_DELETE, 'delete');
 
@@ -602,7 +655,7 @@ class TaskService
 
         $ok = $this->asAgent($agent, fn() => $task->delete($comments ?? ''));
         if (!$ok) {
-            throw new Exception('Failed to delete task', 500);
+            throw new RuntimeException('Failed to delete task');
         }
 
         if ($ticket) {
@@ -684,13 +737,13 @@ class TaskService
             if ($field = $entry->getField('title')) {
                 $entry->setAnswer('title', $title);
                 $entry->save();
-                $task->updated = SqlFunction::NOW();
+                $task->updated = new SqlFunction('NOW');
                 $task->save();
                 $task->logEvent('edited', ['fields' => [$field->get('id') => [$previous, $title]]]);
                 return;
             }
         }
-        throw new Exception('The task form has no title field', 400);
+        throw new ValidationException('The task form has no title field');
     }
 
     /**
@@ -703,7 +756,7 @@ class TaskService
     {
         $task->object_id = $to ? $to->getId() : 0;
         $task->object_type = $to ? ObjectModel::OBJECT_TYPE_TICKET : ObjectModel::OBJECT_TYPE_TASK;
-        $task->updated = SqlFunction::NOW();
+        $task->updated = new SqlFunction('NOW');
         $task->save(true);
 
         $number = $task->getNumber();
@@ -747,48 +800,72 @@ class TaskService
     }
 
     /**
-     * @throws Exception 404 if the ticket does not exist
+     * @throws ApiException If the number is malformed (400) or unknown (404)
      */
     private function lookupTicket(string $number): Ticket
     {
         $number = trim($number);
         if ($number === '' || !preg_match('/^[A-Za-z0-9-]{1,20}$/', $number)) {
-            throw new Exception('Invalid ticket number', 400);
+            throw new ValidationException('Invalid ticket number');
         }
         $ticket = Ticket::lookupByNumber($number);
         if (!$ticket) {
-            throw new Exception('Ticket not found', 404);
+            throw new NotFoundException('Ticket not found');
         }
         return $ticket;
     }
 
     /**
-     * @throws Exception 403 if the agent's role lacks the permission
+     * @throws ForbiddenException If the agent's role lacks the permission
      */
     private function requirePerm(Staff $agent, Task $task, string $perm, string $action): void
     {
         if (!$task->checkStaffPerm($agent, $perm)) {
-            throw new Exception(sprintf('The task agent is not allowed to %s this task', $action), 403);
+            throw new ForbiddenException(sprintf('The task agent is not allowed to %s this task', $action));
         }
     }
 
     /**
      * Assignee id for AssignmentForm ("s<id>" or "t<id>") from staffId/teamId
+     *
+     * @param array<string|int, mixed> $data
      */
     private function assigneeFromData(array $data): ?string
     {
         $hasStaff = isset($data['staffId']) && $data['staffId'] !== '';
         $hasTeam = isset($data['teamId']) && $data['teamId'] !== '';
         if ($hasStaff && $hasTeam) {
-            throw new Exception('Use either staffId or teamId', 400);
+            throw new ValidationException('Use either staffId or teamId');
         }
         if ($hasStaff) {
-            return 's' . $this->resolveStaff($data['staffId'], true)->getId();
+            return 's' . $this->resolveStaff($this->scalarParam($data, 'staffId'), true)->getId();
         }
         if ($hasTeam) {
-            return 't' . $this->resolveTeam($data['teamId'])->getId();
+            return 't' . $this->resolveTeam($this->scalarParam($data, 'teamId'))->getId();
         }
         return null;
+    }
+
+    /**
+     * Reject an assignee osTicket would refuse
+     *
+     * osTicket checks the department's assignment rule (all agents, members
+     * only, primary members only) and whether the agent is available, but
+     * only while it assigns, when the task has been created or changed.
+     *
+     * @param string|null $assignee "s<id>", "t<id>" or null for none
+     * @throws ValidationException If the assignee cannot get tasks of the department
+     */
+    private function requireAssignable(?string $assignee, ?Dept $dept): void
+    {
+        if ($assignee === null || !$dept) {
+            return;
+        }
+        $id = (int)substr($assignee, 1);
+        $target = $assignee[0] === 's' ? Staff::lookup($id) : Team::lookup($id);
+        if (!$target || !$dept->canAssign($target)) {
+            throw new ValidationException('The agent or team cannot be assigned tasks of this department');
+        }
     }
 
     /**
@@ -798,10 +875,10 @@ class TaskService
     {
         $found = Staff::lookup(is_string($staff) && ctype_digit($staff) ? (int)$staff : $staff);
         if (!$found) {
-            throw new Exception('Staff member not found', 404);
+            throw new NotFoundException('Staff member not found');
         }
         if ($mustBeActive && !$found->isActive()) {
-            throw new Exception('Staff member is not active', 400);
+            throw new ValidationException('Staff member is not active');
         }
         return $found;
     }
@@ -812,7 +889,7 @@ class TaskService
             ? Team::lookup((int)$team)
             : Team::lookup(['name' => (string)$team]);
         if (!$found) {
-            throw new Exception('Team not found', 404);
+            throw new NotFoundException('Team not found');
         }
         return $found;
     }
@@ -823,7 +900,7 @@ class TaskService
     private function title(mixed $title): string
     {
         if (!is_string($title) || trim($title) === '') {
-            throw new Exception('title is required', 400);
+            throw new ValidationException('title is required');
         }
         $title = trim($title);
         $max = self::TITLE_DEFAULT_LENGTH;
@@ -835,37 +912,47 @@ class TaskService
             }
         }
         if (mb_strlen($title) > $max) {
-            throw new Exception(sprintf('title exceeds %d characters', $max), 400);
+            throw new ValidationException(sprintf('title exceeds %d characters', $max));
         }
         return $title;
     }
 
     /**
      * Optional text field; null when absent or blank
+     *
+     * @param array<string|int, mixed> $data
      */
     private function body(array $data, string $name, bool $required): ?string
     {
         $value = $data[$name] ?? null;
         if ($value === null || (is_string($value) && trim($value) === '')) {
             if ($required) {
-                throw new Exception($name . ' is required', 400);
+                throw new ValidationException($name . ' is required');
             }
             return null;
         }
         if (!is_string($value)) {
-            throw new Exception($name . ' must be a string', 400);
+            throw new ValidationException($name . ' must be a string');
         }
         if (strlen($value) > self::BODY_MAX_BYTES) {
-            throw new Exception(sprintf('%s exceeds %d bytes', $name, self::BODY_MAX_BYTES), 400);
+            throw new ValidationException(sprintf('%s exceeds %d bytes', $name, self::BODY_MAX_BYTES));
         }
         return $value;
     }
 
+    /**
+     * @param array<string|int, mixed> $data
+     */
     private function format(array $data): string
     {
-        return isset($data['format'])
-            ? $this->validator->validateFormat((string)$data['format'])
-            : 'markdown';
+        if (!isset($data['format'])) {
+            return 'markdown';
+        }
+        if (!is_string($data['format'])) {
+            throw new ValidationException("Invalid value for parameter 'format'");
+        }
+
+        return $this->validator->validateFormat($data['format']);
     }
 
     /**
@@ -879,46 +966,76 @@ class TaskService
             return null;
         }
         if (!is_string($value)) {
-            throw new Exception('dueDate must be a string', 400);
+            throw new ValidationException('dueDate must be a string');
         }
         if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
             $value .= ' 23:59:00';
         }
         $normalized = $this->validator->validateDueDate($value);
         if ($normalized !== null && strtotime($normalized) <= time()) {
-            throw new Exception('dueDate must be in the future', 400);
+            throw new ValidationException('dueDate must be in the future');
         }
         return $normalized;
     }
 
     /**
-     * @throws Exception 400 for fields this endpoint does not know
+     * A body value that must be a number or a string
+     *
+     * Any other type would end in a TypeError and a 500 for what is a bad
+     * request.
+     *
+     * @param array<string|int, mixed> $data
+     * @throws ValidationException
+     */
+    private function scalarParam(array $data, string $name): int|string
+    {
+        $value = $data[$name];
+        if (!is_int($value) && !is_string($value)) {
+            throw new ValidationException("Invalid value for parameter '$name'");
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param list<string> $allowed
+     * @param array<string|int, mixed> $data
+     * @throws ValidationException For fields this endpoint does not know
      */
     private function rejectUnknown(array $data, array $allowed): void
     {
         $unknown = array_diff(array_keys($data), $allowed);
         if ($unknown) {
-            throw new Exception('Unknown fields: ' . implode(', ', $unknown), 400);
+            throw new ValidationException('Unknown fields: ' . implode(', ', $unknown));
         }
     }
 
+    /**
+     * @param array<string|int, mixed> $params
+     */
     private function flag(array $params, string $name): bool
     {
         $value = $params[$name] ?? false;
         return $value === true || in_array(strtolower((string)$value), ['1', 'true', 'yes'], true);
     }
 
+    /**
+     * @param array<string|int, mixed> $params
+     */
     private function intParam(array $params, string $name, int $default, int $min, int $max): int
     {
         if (!isset($params[$name]) || $params[$name] === '') {
             return $default;
         }
         if (!is_numeric($params[$name]) || (int)$params[$name] != $params[$name]) {
-            throw new Exception($name . ' must be an integer', 400);
+            throw new ValidationException($name . ' must be an integer');
         }
         return max($min, min($max, (int)$params[$name]));
     }
 
+    /**
+     * @param array<mixed> $errors
+     */
     private function errorText(array $errors): string
     {
         $parts = [];

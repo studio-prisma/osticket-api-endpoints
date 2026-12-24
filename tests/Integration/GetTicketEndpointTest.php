@@ -1,27 +1,29 @@
 <?php
 
+use ApiEndpoints\Controllers\ExtendedTicketApiController;
 use PHPUnit\Framework\TestCase;
 
 // Load the controller
-require_once __DIR__ . '/../../controllers/ExtendedTicketApiController.php';
+require_once __DIR__ . '/../../lib/Controllers/ExtendedTicketApiController.php';
 
 /**
- * Integration Tests for GET /api/tickets-get.php endpoint
+ * Integration Tests for GET /api/tickets/{number}.json endpoint
  *
  * Tests the complete workflow of retrieving tickets via API including:
  * - Ticket lookup by number (primary method)
  * - Ticket lookup by ID (fallback)
  * - Thread entries retrieval
  * - Permission checking (can_read_tickets OR canCreateTickets)
- * - Error handling (404, 401)
+ * - Error handling (404, 403)
  * - Response structure validation
  *
  * These tests verify that bugs like wrong lookup method and
  * non-existent getFormat() calls are prevented.
  */
-class GetTicketEndpointTest extends TestCase {
-
-    protected function setUp(): void {
+class GetTicketEndpointTest extends TestCase
+{
+    protected function setUp(): void
+    {
         // Reset all mock data before each test
         Ticket::$mockData = [];
         Ticket::$mockDataByNumber = [];
@@ -43,7 +45,8 @@ class GetTicketEndpointTest extends TestCase {
      * - Full ticket data is returned
      * - All properties are correctly mapped
      */
-    public function testGetTicketByNumberReturnsFullTicketData(): void {
+    public function testGetTicketByNumberReturnsFullTicketData(): void
+    {
         // Setup: Create test data
         $dept = new Dept(['id' => 5, 'name' => 'Support', 'active' => true]);
         Dept::$mockData[5] = $dept;
@@ -151,26 +154,27 @@ class GetTicketEndpointTest extends TestCase {
     }
 
     /**
-     * Test ticket retrieval by ID (fallback when lookupByNumber fails)
+     * Test that an unknown ticket number does NOT fall back to an internal ticket ID
      *
-     * This verifies that if lookupByNumber() returns null,
-     * the controller falls back to lookup() by ID.
+     * Regression test for #19: a mistyped or already deleted ticket number such
+     * as "123" must not silently resolve to the unrelated ticket whose internal
+     * ID happens to equal 123. Lookup is by number only; an unknown number is a
+     * 404.
      */
-    public function testGetTicketByIdFallsBackWhenNumberLookupFails(): void {
-        // Setup: Create ticket registered ONLY by ID (not by number)
+    public function testUnknownNumberDoesNotFallBackToInternalId(): void
+    {
+        // Setup: a ticket whose INTERNAL ID is 123, reachable only by its number
         $dept = new Dept(['id' => 5, 'name' => 'Support', 'active' => true]);
         Dept::$mockData[5] = $dept;
 
         $ticket = new Ticket([
-            'id' => 456,
+            'id' => 123,
             'number' => '999888',
-            'subject' => 'Ticket found by ID',
+            'subject' => 'Unrelated ticket with internal ID 123',
             'dept_id' => 5,
             'dept' => $dept
         ]);
-
-        // Only register by ID (not by number)
-        Ticket::$mockData[456] = $ticket;
+        Ticket::$mockData[123] = $ticket;
 
         // Setup API key with READ permission
         $apiKey = new API([
@@ -179,20 +183,22 @@ class GetTicketEndpointTest extends TestCase {
         ]);
         API::$mockData['test-key'] = $apiKey;
 
-        // Execute: Call controller with ID (fallback)
+        // Execute & Assert: looking up the NUMBER "123" must not return the ticket
+        // whose internal ID is 123 - it must be a 404 instead.
         $controller = new ExtendedTicketApiController();
-        $result = $controller->getTicket(456);
 
-        // Assert: Ticket was found via ID lookup
-        $this->assertEquals(456, $result['id']);
-        $this->assertEquals('999888', $result['number']);
-        $this->assertEquals('Ticket found by ID', $result['subject']);
+        $this->expectException(Exception::class);
+        $this->expectExceptionCode(404);
+        $this->expectExceptionMessage('Ticket not found');
+
+        $controller->getTicket('123');
     }
 
     /**
      * Test 404 error when ticket is not found
      */
-    public function testReturns404WhenTicketNotFound(): void {
+    public function testReturns404WhenTicketNotFound(): void
+    {
         // Setup API key with READ permission
         $apiKey = new API([
             'key' => 'test-api-key',
@@ -211,12 +217,13 @@ class GetTicketEndpointTest extends TestCase {
     }
 
     /**
-     * Test 401 error when API key lacks READ permission
+     * Test 403 error when API key lacks READ permission
      *
      * Verifies that without can_read_tickets AND without canCreateTickets,
-     * the request is rejected with 401.
+     * the request is rejected with 403.
      */
-    public function testReturns401WhenApiKeyLacksReadPermission(): void {
+    public function testReturns403WhenApiKeyLacksReadPermission(): void
+    {
         // Setup: Create ticket
         $ticket = new Ticket([
             'id' => 123,
@@ -233,11 +240,11 @@ class GetTicketEndpointTest extends TestCase {
         ]);
         API::$mockData['test-key'] = $apiKey;
 
-        // Execute & Assert: Expect 401 exception
+        // Execute & Assert: Expect 403 exception
         $controller = new ExtendedTicketApiController();
 
         $this->expectException(Exception::class);
-        $this->expectExceptionCode(401);
+        $this->expectExceptionCode(403);
         $this->expectExceptionMessage('API key not authorized to read tickets');
 
         $controller->getTicket('781258');
@@ -249,7 +256,8 @@ class GetTicketEndpointTest extends TestCase {
      * This is a regression test for the bug where we tried to call
      * $entry->getFormat() which doesn't exist on ThreadEntry objects.
      */
-    public function testThreadEntriesDoNotCallGetFormatMethod(): void {
+    public function testThreadEntriesDoNotCallGetFormatMethod(): void
+    {
         // Setup: Create ticket with thread
         $thread = new Thread([
             new ThreadEntry([
@@ -286,7 +294,8 @@ class GetTicketEndpointTest extends TestCase {
     /**
      * Test ticket with all optional fields (staff, team, SLA, etc.)
      */
-    public function testGetTicketWithAllOptionalFields(): void {
+    public function testGetTicketWithAllOptionalFields(): void
+    {
         // Setup: Create all related objects
         $dept = new Dept(['id' => 5, 'name' => 'Support', 'active' => true]);
         Dept::$mockData[5] = $dept;
@@ -365,7 +374,8 @@ class GetTicketEndpointTest extends TestCase {
     /**
      * Test empty thread (no messages)
      */
-    public function testGetTicketWithEmptyThread(): void {
+    public function testGetTicketWithEmptyThread(): void
+    {
         // Setup: Ticket without thread
         $ticket = new Ticket([
             'id' => 111,
@@ -394,7 +404,8 @@ class GetTicketEndpointTest extends TestCase {
     /**
      * Test ticket with internal note (type = 'N')
      */
-    public function testGetTicketWithInternalNote(): void {
+    public function testGetTicketWithInternalNote(): void
+    {
         // Setup: Create staff
         $staff = new Staff(['id' => 7, 'name' => 'Internal Agent', 'active' => true]);
         Staff::$mockData[7] = $staff;
@@ -438,12 +449,13 @@ class GetTicketEndpointTest extends TestCase {
     }
 
     /**
-     * Test lookup priority: Number > ID
+     * Test lookup by number when the number equals another ticket's ID
      *
-     * This test ensures that lookupByNumber() is called FIRST,
-     * and lookup() is only used as a fallback.
+     * The ticket whose NUMBER matches is returned, never the ticket whose
+     * internal ID happens to equal that value (there is no ID lookup).
      */
-    public function testLookupPriorityNumberBeforeId(): void {
+    public function testLookupPriorityNumberBeforeId(): void
+    {
         // Setup: Create TWO different tickets with same ID but different number
         // This simulates the scenario where "123" could be either a number OR an ID
 
