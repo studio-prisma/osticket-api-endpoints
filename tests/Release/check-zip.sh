@@ -20,6 +20,7 @@ DEV_ONLY=(
     '.github/*'
     '.gitignore'
     '.gitleaks.toml'
+    '.gitleaksignore'
     '.identityignore'
     '.releaseinclude'
     'CONTRIBUTING.md'

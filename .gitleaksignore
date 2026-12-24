@@ -1,0 +1,10 @@
+# Findings in upstream commits, by fingerprint; checked on 2026-12-24. New
+# findings, also in the same files, still fail the check.
+#
+# Test fixtures: the API key is the sequence 0-9A-F, not a real key
+5ed2ee978f05fe52854421494228d22dadcc76d6:tests/Unit/ConfigOptionsTest.php:generic-api-key:28
+5ed2ee978f05fe52854421494228d22dadcc76d6:tests/Unit/PermissionSaveTest.php:generic-api-key:173
+5ed2ee978f05fe52854421494228d22dadcc76d6:tests/Unit/PermissionSaveTest.php:generic-api-key:203
+a9be478177aa6118401c51f256f7c3a0e8dde007:tests/Unit/PermissionSaveTest.php:generic-api-key:151
+# curl example with a placeholder instead of a key
+040fe4bc610adf6fd2dda97eb9c4334d1af0c80e:docs/SUBTICKET_API.md:curl-auth-header:186

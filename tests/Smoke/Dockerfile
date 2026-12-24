@@ -29,3 +29,6 @@ RUN curl -fsSL --retry 3 --retry-connrefused -o /tmp/osticket.zip \
 COPY apache-osticket.conf /etc/apache2/conf-enabled/osticket.conf
 
 WORKDIR /var/www/html
+
+# The image lets any user run Apache, and Docker lets it bind port 80
+USER www-data

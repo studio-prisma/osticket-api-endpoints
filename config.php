@@ -314,32 +314,48 @@ class ApiEndpointsConfig extends PluginConfig
             )));
 
             foreach ($shownKeyIds as $apiKeyId) {
-                // A cleared checkbox is not sent and is saved as revoked.
-                // Column names come from the Permission enum, values are ints.
-                $setClauses = array();
-                foreach ($permissions as $permission) {
-                    $checked = (array)($_POST[self::checkboxName($permission)] ?? []);
-                    $setClauses[] = sprintf(
-                        '`%s` = %d',
-                        $permission->value,
-                        isset($checked[$apiKeyId]) ? 1 : 0
-                    );
-                }
-
-                // Execute UPDATE with properly validated and escaped values
-                $sql = sprintf(
-                    'UPDATE %s SET %s WHERE `id` = %d',
-                    API_KEY_TABLE,
-                    implode(', ', $setClauses),
-                    (int)$apiKeyId
+                // A cleared checkbox is not sent and is saved as revoked
+                $granted = array_filter(
+                    $permissions,
+                    fn(Permission $permission) => isset(
+                        ((array)($_POST[self::checkboxName($permission)] ?? []))[$apiKeyId]
+                    )
                 );
-                db_query($sql);
+                self::savePermissions($apiKeyId, $permissions, $granted);
             }
         }
 
         // No validation needed - endpoints are always available when plugin is enabled
         // Access control is managed via API Key Permissions (not global enable/disable)
         return true;
+    }
+
+    /**
+     * Store the permissions of one API key
+     *
+     * The statement consists of enum values and integers only.
+     *
+     * @param int $apiKeyId API key
+     * @param array<Permission> $permissions Permissions to write
+     * @param array<Permission> $granted Those of them the key gets; the others are revoked
+     */
+    private static function savePermissions(int $apiKeyId, array $permissions, array $granted): void
+    {
+        $setClauses = array_map(
+            fn(Permission $permission) => sprintf(
+                '`%s` = %d',
+                $permission->value,
+                in_array($permission, $granted, true) ? 1 : 0
+            ),
+            $permissions
+        );
+
+        db_query(sprintf(
+            'UPDATE %s SET %s WHERE `id` = %d',
+            API_KEY_TABLE,
+            implode(', ', $setClauses),
+            $apiKeyId
+        ));
     }
 
     /**

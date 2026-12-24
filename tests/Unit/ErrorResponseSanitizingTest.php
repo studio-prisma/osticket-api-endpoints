@@ -104,7 +104,7 @@ class ErrorResponseSanitizingTest extends TestCase
     public function aStatusCodeOfAnUntypedExceptionIsNotTrusted(): void
     {
         $r = $this->respond(function () {
-            throw new Exception('Upstream at 10.0.0.5 unreachable', 503);
+            throw new Exception('Upstream at 192.0.2.5 unreachable', 503);
         });
 
         $this->assertSame(500, $r['code']);
