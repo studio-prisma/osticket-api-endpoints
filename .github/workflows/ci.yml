@@ -3,7 +3,9 @@ name: CI
 on:
   push:
     branches: [ main ]
+  # Drafts do not run; checks start with ready_for_review.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [ main ]
 
 permissions:
@@ -12,6 +14,7 @@ permissions:
 jobs:
   code-quality:
     name: Code Quality Checks
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
 
     strategy:
@@ -55,6 +58,7 @@ jobs:
 
   static-analysis:
     name: Static Analysis (PHPStan, PHPCS)
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
 
     steps:
@@ -84,6 +88,7 @@ jobs:
 
   smoke:
     name: Smoke Test (osTicket 1.18.5, PHP ${{ matrix.php-version }})
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -113,6 +118,7 @@ jobs:
 
   package-validation:
     name: Package Validation
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
 
     steps:
@@ -202,6 +208,7 @@ jobs:
 
   workflow-lint:
     name: Workflow lint
+    if: ${{ github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -237,6 +244,7 @@ jobs:
   # Fork only (not part of upstream PRs): gitleaks, TruffleHog, Trivy, Semgrep.
   # Semgrep blocks new findings and any finding of a full scan. Pinned to the commit of the release tag.
   security:
+    if: ${{ github.event.pull_request.draft != true }}
     uses: studio-prisma/github-config-security-workflow/.github/workflows/security.yml@7066ce251f8ab46feca9e81763affbe39ca6367c # v1.5.1
     # security-events: write for the upload of full-scan results to code scanning.
     permissions:
@@ -253,10 +261,11 @@ jobs:
 
   # Do not rename. "Gate" aggregates every job; it is the required check.
   gate:
-    name: Gate
+    # Other name on drafts: a skipped "Gate" must not count as passed.
+    name: ${{ github.event.pull_request.draft && 'Gate (draft)' || 'Gate' }}
     runs-on: ubuntu-latest
     needs: [code-quality, static-analysis, smoke, package-validation, security, workflow-lint]
-    if: always()
+    if: ${{ always() && github.event.pull_request.draft != true }}
     steps:
       - name: Fail unless every job succeeded
         if: >-
