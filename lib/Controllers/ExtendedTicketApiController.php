@@ -506,7 +506,10 @@ class ExtendedTicketApiController extends TicketApiController
             if ($key !== null) {
                 $this->requireSubticketPermissionForParent($key);
             }
-            $parentId = $this->validator->validateParentTicketId($this->scalarParam($data, 'parentTicketNumber'));
+            $parentId = $this->validator->validateParentTicketId(
+                $this->scalarParam($data, 'parentTicketNumber'),
+                $ticket
+            );
         }
 
         $statusId = isset($data['statusId'])
@@ -1025,7 +1028,7 @@ class ExtendedTicketApiController extends TicketApiController
     }
 
     /**
-     * Validate parent ticket number (for subtickets)
+     * Validate the parent ticket number of a ticket that is yet to be created
      */
     public function validateParentTicketId(int|string $parentId): int
     {
