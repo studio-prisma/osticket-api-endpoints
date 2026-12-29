@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing yet
 
 ### Changed
-- Nothing yet
+- Task endpoints accept the old number of a renumbered task if a plugin resolves it
 
 ### Deprecated
 - Nothing yet
