@@ -124,14 +124,30 @@ jobs:
             echo 'RELEASE_NOTES_EOF'
           } >> "$GITHUB_OUTPUT"
 
+      # Draft first, publish last: a published release cannot take files any more once
+      # immutable releases are on. A draft left behind by a failed run is completed
+      # instead of duplicated. No third-party action: the gh CLI does it.
       - name: Create or update the GitHub release
         if: github.event_name == 'push' || inputs.publish
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
-        with:
-          tag_name: ${{ steps.tag.outputs.name }}
-          name: ${{ steps.tag.outputs.name }}
-          body: ${{ steps.changelog.outputs.notes }}
-          files: ${{ steps.build.outputs.asset }}
-          overwrite_files: true
-          draft: false
-          prerelease: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.name }}
+          NOTES: ${{ steps.changelog.outputs.notes }}
+          ASSET: ${{ steps.build.outputs.asset }}
+        run: |
+          set -euo pipefail
+          state="$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo missing)"
+          if [[ "$state" == "false" ]]; then
+            # A manual run may rebuild a published release: replace notes and package.
+            gh release edit "$TAG" --title "$TAG" --notes "$NOTES"
+            gh release upload "$TAG" "$ASSET" --clobber
+            exit 0
+          fi
+          if [[ "$state" == "missing" ]]; then
+            args=(--draft --verify-tag --title "$TAG" --notes "$NOTES")
+            if [[ "$TAG" == *-* ]]; then args+=(--prerelease); fi
+            gh release create "$TAG" "${args[@]}"
+          fi
+          gh release upload "$TAG" "$ASSET" --clobber
+          gh release edit "$TAG" --draft=false
