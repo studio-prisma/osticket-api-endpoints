@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing yet
 
 ### Changed
-- Task endpoints accept the old number of a renumbered task if a plugin resolves it
+- Nothing yet
 
 ### Deprecated
 - Nothing yet
@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - Nothing yet
+
+## [3.3.0] - 2026-12-30
+
+Base: upstream v3.0.1 (db13ef4)
+
+### Changed
+- Task endpoints accept the old number of a renumbered task if a plugin resolves it
 
 ## [3.2.0] - 2026-12-26
 
@@ -503,7 +510,8 @@ Release of the studio-prisma fork on top of upstream [v2.4.0](https://github.com
 [2.3.2]: https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v2.3.2
 [2.3.3]: https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v2.3.3
 [2.3.4]: https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v2.3.4
-[Unreleased]: https://github.com/studio-prisma/osticket-api-endpoints/compare/v3.2.0...HEAD
+[Unreleased]: https://github.com/studio-prisma/osticket-api-endpoints/compare/v3.3.0...HEAD
+[3.3.0]: https://github.com/studio-prisma/osticket-api-endpoints/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/studio-prisma/osticket-api-endpoints/compare/v3.1.1...v3.2.0
 [3.1.1]: https://github.com/studio-prisma/osticket-api-endpoints/compare/v3.1.0...v3.1.1
 [Upstream 3.0.1]: https://github.com/markus-michalski/osticket-api-endpoints/releases/tag/v3.0.1
