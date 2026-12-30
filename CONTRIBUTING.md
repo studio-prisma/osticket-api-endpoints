@@ -43,6 +43,15 @@ tests/                        # Unit, Integration, Smoke, Release and PHPStan he
 4. Write the tests first (unit or integration), then a smoke test for the real route
 5. Document the endpoint in `openapi.yaml` and `CHANGELOG.md` (under `[Unreleased]`)
 
+### Database changes are additive
+
+Rolling back a release only swaps the files, never the database. The previous version of the plugin therefore has to run on the newer schema.
+
+- Only add tables, columns and indexes. No dropping, renaming or changing the type of anything an older version reads or writes. Clean-up on uninstall is the only exception.
+- A new column is nullable or has a default, otherwise the older version can no longer insert rows.
+- Removing something takes two releases: first stop using it, drop it in a later one.
+- Before tagging a release with a schema change: install the new version, switch the files back to the previous release and check that it still reads and writes.
+
 ## Testing
 
 There is no PHP on the host: run the commands below in a container, for example
