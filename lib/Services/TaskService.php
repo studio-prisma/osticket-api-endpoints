@@ -88,6 +88,11 @@ class TaskService
         }
 
         $task = Task::lookup(['number' => $number]);
+        // A plugin may know the current number of a renumbered task; the core
+        // asks it in lookupIdByNumber().
+        if (!$task && ($id = Task::lookupIdByNumber($number))) {
+            $task = Task::lookup((int)$id);
+        }
         if (!$task) {
             throw new NotFoundException('Task not found');
         }
